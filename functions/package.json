@@ -1,0 +1,17 @@
+{
+  "name": "functions",
+  "type": "module",
+  "main": "index.js",
+  "engines": {
+    "node": "22"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "dependencies": {
+    "firebase-admin": "latest",
+    "firebase-functions": "latest",
+    "resend": "latest",
+    "svix": "latest"
+  }
+}

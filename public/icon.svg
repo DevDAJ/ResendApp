@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Mail">
+  <rect width="512" height="512" rx="96" fill="#111827" />
+  <rect x="112" y="152" width="288" height="208" rx="24" fill="none" stroke="#f9fafb" stroke-width="24" />
+  <path d="M124 168 256 276 388 168" fill="none" stroke="#f9fafb" stroke-width="24" stroke-linecap="round" stroke-linejoin="round" />
+</svg>

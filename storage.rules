@@ -1,0 +1,21 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Your Google account. Must match firestore.rules and ALLOWED_EMAIL in functions/.env
+    function isOwner() {
+      return request.auth != null
+        && request.auth.token.email == 'you@example.com'
+        && request.auth.token.email_verified == true;
+    }
+    match /attachments/{allPaths=**} {
+      allow read: if isOwner();
+      allow write: if false; // only the webhook function writes here
+    }
+    match /uploads/{uid}/{allPaths=**} {
+      allow read: if isOwner() && request.auth.uid == uid;
+      allow create: if isOwner() && request.auth.uid == uid
+        && request.resource.size < 25 * 1024 * 1024;
+      allow update, delete: if false;
+    }
+  }
+}
