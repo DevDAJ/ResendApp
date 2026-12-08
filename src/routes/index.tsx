@@ -1,15 +1,4 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { GoogleAuthProvider, signInWithPopup, signOut } from "firebase/auth";
-import {
-  collection,
-  limit,
-  onSnapshot,
-  orderBy,
-  query,
-  where,
-  type Timestamp,
-} from "firebase/firestore";
-import { getDownloadURL, ref, uploadBytes } from "firebase/storage";
 import {
   useEffect,
   useRef,
@@ -21,8 +10,18 @@ import {
 
 import { escapeHtml } from "../lib/escapeHtml";
 import { formatBytes } from "../lib/formatBytes";
-import { enablePush, getFirebase, refreshPushToken, sendEmail } from "../lib/firebase";
 import { safeName } from "../lib/safeName";
+import {
+  enablePush,
+  fileUrl,
+  getSupabase,
+  isOwner,
+  refreshPushToken,
+  sendEmail,
+  signIn,
+  signOut,
+  uploadFile,
+} from "../lib/supabase";
 import { useUser } from "../lib/useUser";
 
 export const Route = createFileRoute("/")({ component: App });
@@ -44,9 +43,35 @@ type Email = {
   subject: string;
   text: string;
   html: string;
-  attachments?: Attachment[];
-  createdAt?: Timestamp | null;
+  attachments: Attachment[];
+  createdAt: Date;
 };
+
+type EmailRow = {
+  id: string;
+  direction: Direction;
+  from_addr: string;
+  to_addrs: string[];
+  subject: string;
+  text_body: string;
+  html_body: string;
+  attachments: Attachment[];
+  created_at: string;
+};
+
+function fromRow(row: EmailRow): Email {
+  return {
+    id: row.id,
+    direction: row.direction,
+    from: row.from_addr,
+    to: row.to_addrs,
+    subject: row.subject,
+    text: row.text_body,
+    html: row.html_body,
+    attachments: row.attachments ?? [],
+    createdAt: new Date(row.created_at),
+  };
+}
 
 const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 const MAX_ATTACHMENTS = 10;
@@ -80,10 +105,10 @@ function SignIn() {
     setSigningIn(true);
     setError("");
     try {
-      await signInWithPopup(getFirebase().auth, new GoogleAuthProvider());
+      // Redirects to Google; the page reloads signed in.
+      await signIn();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Sign in failed.");
-    } finally {
       setSigningIn(false);
     }
   }
@@ -114,34 +139,56 @@ function Mailbox() {
   const [deepLink, setDeepLink] = useState<string | null>(null);
   const composeRef = useRef<HTMLDialogElement>(null);
 
+  // RLS returns an empty list (not an error) to other accounts, so ask explicitly.
   useEffect(() => {
-    const { db } = getFirebase();
-    const mailQuery = query(
-      collection(db, "emails"),
-      where("direction", "==", tab),
-      orderBy("createdAt", "desc"),
-      limit(100),
-    );
+    isOwner()
+      .then((ok) => setDenied(!ok))
+      .catch(() => setListError("Could not load mail."));
+  }, []);
 
-    const unsubscribe = onSnapshot(
-      mailQuery,
-      (snapshot) => {
-        setDenied(false);
-        setListError("");
-        setEmails(
-          snapshot.docs.map((doc) => ({ id: doc.id, ...(doc.data() as Omit<Email, "id">) })),
-        );
-      },
-      (cause) => {
-        if (cause.code === "permission-denied") {
-          setDenied(true);
-        } else {
+  useEffect(() => {
+    const supabase = getSupabase();
+    let cancelled = false;
+
+    supabase
+      .from("emails")
+      .select("*")
+      .eq("direction", tab)
+      .order("created_at", { ascending: false })
+      .limit(100)
+      .then(({ data, error }) => {
+        if (cancelled) return;
+        if (error) {
           setListError("Could not load mail.");
+          return;
         }
-      },
-    );
+        setListError("");
+        setEmails((current) => {
+          // Keep rows that arrived over realtime while the query was in flight.
+          const loaded = (data as EmailRow[]).map(fromRow);
+          const ids = new Set(loaded.map((e) => e.id));
+          return [...current.filter((e) => !ids.has(e.id)), ...loaded];
+        });
+      });
 
-    return unsubscribe;
+    const channel = supabase
+      .channel(`emails-${tab}`)
+      .on(
+        "postgres_changes",
+        { event: "INSERT", schema: "public", table: "emails", filter: `direction=eq.${tab}` },
+        (payload) => {
+          const email = fromRow(payload.new as EmailRow);
+          setEmails((current) =>
+            current.some((e) => e.id === email.id) ? current : [email, ...current],
+          );
+        },
+      )
+      .subscribe();
+
+    return () => {
+      cancelled = true;
+      void supabase.removeChannel(channel);
+    };
   }, [tab]);
 
   useEffect(() => {
@@ -181,7 +228,7 @@ function Mailbox() {
   }
 
   async function handleSignOut() {
-    await signOut(getFirebase().auth);
+    await signOut();
   }
 
   async function handleEnablePush() {
@@ -346,11 +393,10 @@ function Reader({ email, onBack }: { email: Email; onBack: () => void }) {
       };
     }
 
-    const { storage } = getFirebase();
     void Promise.all(
       currentAttachments.map(async (attachment) => {
         try {
-          const url = await getDownloadURL(ref(storage, attachment.path));
+          const url = await fileUrl(attachment.path);
           if (!cancelled) {
             setAttachmentUrls((current) => ({ ...current, [attachment.path]: url }));
           }
@@ -473,8 +519,8 @@ function ComposeDialog({ dialogRef }: { dialogRef: RefObject<HTMLDialogElement |
     setError("");
     setStatus("");
     try {
-      const { auth, storage } = getFirebase();
-      const uid = auth.currentUser?.uid;
+      const { data } = await getSupabase().auth.getSession();
+      const uid = data.session?.user.id;
       if (!uid) {
         throw new Error("You must be signed in to send email.");
       }
@@ -485,9 +531,7 @@ function ComposeDialog({ dialogRef }: { dialogRef: RefObject<HTMLDialogElement |
       }
       for (const file of files) {
         const path = `uploads/${uid}/${crypto.randomUUID()}/${safeName(file.name)}`;
-        await uploadBytes(ref(storage, path), file, {
-          contentType: file.type || "application/octet-stream",
-        });
+        await uploadFile(path, file);
         attachments.push({ path, name: file.name });
       }
 
@@ -630,5 +674,5 @@ function ComposeDialog({ dialogRef }: { dialogRef: RefObject<HTMLDialogElement |
 }
 
 function formatDate(email: Email): string {
-  return email.createdAt ? email.createdAt.toDate().toLocaleString() : "";
+  return email.createdAt.toLocaleString();
 }

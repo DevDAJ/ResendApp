@@ -11,14 +11,13 @@
     "build": "vp build",
     "preview": "vp preview",
     "test": "vp test",
-    "deploy": "vp build && firebase deploy",
     "prepare": "vp config"
   },
   "dependencies": {
+    "@supabase/supabase-js": "^2.120.0",
     "@tailwindcss/vite": "^4.1.18",
     "@tanstack/react-router": "1.171.0",
     "@tanstack/react-start": "1.170.1",
-    "firebase": "^13.4.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
     "tailwindcss": "^4.1.18"

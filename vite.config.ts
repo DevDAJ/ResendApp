@@ -10,10 +10,10 @@ const config = defineConfig({
     "*": "vp check --fix",
   },
   fmt: {
-    ignorePatterns: ["functions/**", "src/routeTree.gen.ts"],
+    ignorePatterns: ["supabase/**", "src/routeTree.gen.ts"],
   },
   lint: {
-    ignorePatterns: ["functions/**", "src/routeTree.gen.ts"],
+    ignorePatterns: ["supabase/**", "src/routeTree.gen.ts"],
     jsPlugins: [{ name: "vite-plus", specifier: "vite-plus/oxlint-plugin" }],
     rules: { "vite-plus/prefer-vite-plus-imports": "error" },
     options: { typeAware: true, typeCheck: true },

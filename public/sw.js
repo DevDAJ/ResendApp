@@ -1,4 +1,4 @@
-const CACHE = "mail-v2";
+const CACHE = "mail-v3";
 const PRECACHE = ["/", "/manifest.webmanifest", "/icon.svg"];
 
 self.addEventListener("install", (event) => {
