@@ -1,5 +1,6 @@
 import { createClient, FunctionsHttpError, type SupabaseClient } from "@supabase/supabase-js";
 
+import { demoClient, isDemo } from "./demo";
 import { urlBase64ToUint8Array } from "./urlBase64ToUint8Array";
 
 let instance: SupabaseClient | null = null;
@@ -12,6 +13,7 @@ export function getSupabase(): SupabaseClient {
   if (typeof window === "undefined") {
     throw new Error("Supabase can only be used in the browser.");
   }
+  if (isDemo()) return demoClient as unknown as SupabaseClient;
   instance ??= createClient(
     import.meta.env.VITE_SUPABASE_URL,
     import.meta.env.VITE_SUPABASE_ANON_KEY,
@@ -73,7 +75,9 @@ export async function uploadFile(path: string, file: File) {
 }
 
 function pushSupported() {
-  return "Notification" in window && "PushManager" in window && "serviceWorker" in navigator;
+  return (
+    !isDemo() && "Notification" in window && "PushManager" in window && "serviceWorker" in navigator
+  );
 }
 
 async function saveSubscription() {

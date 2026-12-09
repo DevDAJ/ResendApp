@@ -35,6 +35,7 @@ import { avatarHue, initials, senderName } from "../lib/avatar";
 import { dayLabel } from "../lib/dayLabel";
 import { darkMode, emailDocument } from "../lib/emailDocument";
 import { formatBytes } from "../lib/formatBytes";
+import { enterDemo, isDemo } from "../lib/demo";
 import { inView, VIEWS, type View } from "../lib/mailbox";
 import { htmlToText, replyDraft, type Draft } from "../lib/reply";
 import { safeName } from "../lib/safeName";
@@ -268,6 +269,13 @@ function SignIn() {
           <IconGoogle className="size-[18px]" />
           {signingIn ? "Signing in…" : "Continue with Google"}
         </button>
+        <button
+          type="button"
+          onClick={enterDemo}
+          className="mt-3 text-sm font-medium text-accent hover:underline"
+        >
+          Try the demo as a guest
+        </button>
         {error ? (
           <p role="alert" className="mt-3 text-sm text-danger">
             {error}
@@ -386,7 +394,7 @@ function Mailbox() {
   }, []);
 
   useEffect(() => {
-    if ("Notification" in window && Notification.permission !== "granted") {
+    if (!isDemo() && "Notification" in window && Notification.permission !== "granted") {
       setShowNotify(true);
     }
     void refreshPushToken();
@@ -744,6 +752,14 @@ function Mailbox() {
           <span className="hidden text-[15px] font-semibold tracking-tight text-ink sm:inline">
             Mail
           </span>
+          {isDemo() ? (
+            <span
+              className="rounded-md bg-accent-soft px-1.5 py-0.5 text-xs font-medium text-ink-2"
+              title="Sample mail. Changes reset when you leave the demo."
+            >
+              Demo
+            </span>
+          ) : null}
         </div>
 
         <div className="flex min-w-0 overflow-x-auto rounded-lg bg-paper p-0.5 ring-1 ring-line [scrollbar-width:none]">
@@ -804,8 +820,8 @@ function Mailbox() {
             type="button"
             onClick={handleSignOut}
             className={iconButton}
-            aria-label="Sign out"
-            title="Sign out"
+            aria-label={isDemo() ? "Exit demo" : "Sign out"}
+            title={isDemo() ? "Exit demo" : "Sign out"}
           >
             <IconLogOut className="size-4" />
           </button>
