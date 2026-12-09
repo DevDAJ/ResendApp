@@ -93,3 +93,9 @@ describe("darkMode", () => {
     expect(darkMode('<div style="background-image:url(x.png);color:#000">')).toBe("none");
   });
 });
+
+it("HTML mail opens links in a new tab", () => {
+  expect(emailDocument('<a href="https://example.com">x</a>', "")).toContain(
+    '<base target="_blank">',
+  );
+});

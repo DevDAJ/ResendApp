@@ -965,7 +965,8 @@ function Reader({
         </div>
       ) : (
         <iframe
-          sandbox=""
+          // Links open in a new tab; scripts, forms and same-origin access stay blocked.
+          sandbox="allow-popups allow-popups-to-escape-sandbox"
           referrerPolicy="no-referrer"
           srcDoc={body}
           title="Email body"

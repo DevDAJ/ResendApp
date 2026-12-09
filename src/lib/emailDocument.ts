@@ -92,7 +92,7 @@ export function emailDocument(html: string, text: string): string {
   if (html.trim()) {
     const mode = darkMode(html);
     const extra = mode === "theme" ? DARK : mode === "invert" ? INVERT : "";
-    return `<!doctype html><meta charset="utf-8"><style>${BASE}${extra}</style>${html}`;
+    return `<!doctype html><meta charset="utf-8"><base target="_blank"><style>${BASE}${extra}</style>${html}`;
   }
   return `<!doctype html><meta charset="utf-8"><style>${BASE}${DARK}</style><pre>${escapeHtml(text)}</pre>`;
 }
