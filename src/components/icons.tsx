@@ -156,3 +156,12 @@ export function IconGoogle({ className = "size-4" }: IconProps) {
     </svg>
   );
 }
+
+export function IconReply({ className = "size-4" }: IconProps) {
+  return (
+    <svg {...base} className={className}>
+      <path d="m9 17-5-5 5-5" />
+      <path d="M20 18v-2a4 4 0 0 0-4-4H4" />
+    </svg>
+  );
+}

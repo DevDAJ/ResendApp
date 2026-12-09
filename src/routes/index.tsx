@@ -20,6 +20,7 @@ import {
   IconMoon,
   IconPaperclip,
   IconPencil,
+  IconReply,
   IconSearch,
   IconSun,
   IconX,
@@ -28,6 +29,7 @@ import { avatarHue, initials, senderName } from "../lib/avatar";
 import { dayLabel } from "../lib/dayLabel";
 import { declaresColours, emailDocument } from "../lib/emailDocument";
 import { formatBytes } from "../lib/formatBytes";
+import { htmlToText, replyDraft, type Draft } from "../lib/reply";
 import { safeName } from "../lib/safeName";
 import { searchFilter } from "../lib/searchPattern";
 import {
@@ -265,7 +267,10 @@ function Mailbox() {
   const [loadingMore, setLoadingMore] = useState(false);
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState("");
+  const [draft, setDraft] = useState<(Draft & { key: number }) | null>(null);
   const composeRef = useRef<HTMLDialogElement>(null);
+  const desktopSearchRef = useRef<HTMLInputElement>(null);
+  const mobileSearchRef = useRef<HTMLInputElement>(null);
   const tabRef = useRef(tab);
   tabRef.current = tab;
   const queryRef = useRef(query);
@@ -374,6 +379,15 @@ function Mailbox() {
     setHasMore(false);
   }
 
+  function openCompose() {
+    composeRef.current?.showModal();
+  }
+
+  function reply(email: Email) {
+    setDraft({ ...replyDraft(email), key: Date.now() });
+    composeRef.current?.showModal();
+  }
+
   async function handleSignOut() {
     await signOut();
   }
@@ -427,15 +441,88 @@ function Mailbox() {
     }
   }
 
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      if (event.defaultPrevented) return;
+      if (composeRef.current?.open) return;
+      const target = event.target;
+      if (target instanceof HTMLElement) {
+        const tag = target.tagName;
+        if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable) {
+          return;
+        }
+      }
+
+      if (event.key === "j" || event.key === "k") {
+        if (emails.length === 0) return;
+        const index = selected ? emails.findIndex((e) => e.id === selected.id) : -1;
+        const next =
+          event.key === "j"
+            ? index === -1
+              ? emails[0]
+              : emails[Math.min(index + 1, emails.length - 1)]
+            : index === -1
+              ? emails[0]
+              : emails[Math.max(index - 1, 0)];
+        if (next) {
+          setSelected(next);
+          requestAnimationFrame(() => {
+            document
+              .querySelector<HTMLElement>(`[data-email-id="${CSS.escape(next.id)}"]`)
+              ?.scrollIntoView({ block: "nearest" });
+          });
+        }
+        return;
+      }
+
+      if (event.key === "r") {
+        if (selected) {
+          event.preventDefault();
+          setDraft({ ...replyDraft(selected), key: Date.now() });
+          composeRef.current?.showModal();
+        }
+        return;
+      }
+
+      if (event.key === "c") {
+        event.preventDefault();
+        composeRef.current?.showModal();
+        return;
+      }
+
+      if (event.key === "/") {
+        event.preventDefault();
+        const input =
+          desktopSearchRef.current?.offsetParent !== null
+            ? desktopSearchRef.current
+            : mobileSearchRef.current;
+        input?.focus();
+        return;
+      }
+
+      if (event.key === "Escape") {
+        if (selected) {
+          setSelected(null);
+        }
+      }
+    }
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [emails, selected]);
+
   const searchInput = (
     <div className="relative hidden flex-1 md:block md:max-w-md">
       <IconSearch className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-ink-3" />
       <input
+        ref={desktopSearchRef}
         type="search"
         value={search}
         onChange={(e) => setSearch(e.target.value)}
-        placeholder="Search mail"
+        placeholder="Search mail (/)"
         aria-label="Search mail"
+        aria-keyshortcuts="/"
         className="h-9 w-full rounded-lg border border-line bg-raised pr-3 pl-9 text-sm text-ink placeholder:text-ink-3 focus:border-accent focus:outline-none"
       />
     </div>
@@ -448,11 +535,13 @@ function Mailbox() {
       <div className="relative">
         <IconSearch className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-ink-3" />
         <input
+          ref={mobileSearchRef}
           type="search"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           placeholder="Search mail"
           aria-label="Search mail"
+          aria-keyshortcuts="/"
           className="h-9 w-full rounded-lg border border-line bg-raised pr-3 pl-9 text-sm text-ink placeholder:text-ink-3 focus:border-accent focus:outline-none"
         />
       </div>
@@ -535,9 +624,11 @@ function Mailbox() {
           ) : null}
           <button
             type="button"
-            onClick={() => composeRef.current?.showModal()}
+            onClick={openCompose}
             className={buttonPrimary}
             aria-label="Compose"
+            title="Compose (c)"
+            aria-keyshortcuts="c"
           >
             <IconPencil className="size-4" />
             <span className="hidden sm:inline">Compose</span>
@@ -619,20 +710,7 @@ function Mailbox() {
                         tab === "in"
                           ? senderName(email.from)
                           : email.to.map((addr) => senderName(addr)).join(", ");
-                      const snippet = (
-                        email.text ||
-                        email.html
-                          .replace(
-                            /<style[\s\S]*?<\/style>|<script[\s\S]*?<\/script>|<[^>]+>/g,
-                            " ",
-                          )
-                          .replace(/&nbsp;/g, " ")
-                          .replace(/&amp;/g, "&")
-                          .replace(/&lt;/g, "<")
-                          .replace(/&gt;/g, ">")
-                          .replace(/&quot;/g, '"')
-                          .replace(/&#39;/g, "'")
-                      )
+                      const snippet = (email.text || htmlToText(email.html))
                         .replace(/\s+/g, " ")
                         .trim()
                         .slice(0, 160);
@@ -641,6 +719,7 @@ function Mailbox() {
                         <li key={email.id}>
                           <button
                             type="button"
+                            data-email-id={email.id}
                             onClick={() => setSelected(email)}
                             aria-current={isSelected ? "true" : undefined}
                             className={`group flex w-full gap-3 border-b border-line px-4 py-2.5 text-left transition-colors duration-150 ${
@@ -705,7 +784,11 @@ function Mailbox() {
           className={`min-h-0 overflow-y-auto bg-panel ${selected ? "block" : "hidden md:block"}`}
         >
           {selected ? (
-            <Reader email={selected} onBack={() => setSelected(null)} />
+            <Reader
+              email={selected}
+              onBack={() => setSelected(null)}
+              onReply={() => reply(selected)}
+            />
           ) : (
             <div className="flex h-full flex-col items-center justify-center text-center">
               <IconMail className="size-8 text-ink-3" />
@@ -715,7 +798,7 @@ function Mailbox() {
         </section>
       </main>
 
-      <ComposeDialog dialogRef={composeRef} />
+      <ComposeDialog dialogRef={composeRef} draft={draft} />
     </div>
   );
 }
@@ -734,7 +817,15 @@ function groupByDay(emails: Email[]): { label: string; items: Email[] }[] {
   return groups;
 }
 
-function Reader({ email, onBack }: { email: Email; onBack: () => void }) {
+function Reader({
+  email,
+  onBack,
+  onReply,
+}: {
+  email: Email;
+  onBack: () => void;
+  onReply: () => void;
+}) {
   const [attachmentError, setAttachmentError] = useState("");
   const [attachmentUrls, setAttachmentUrls] = useState<Record<string, string>>({});
   const attachments = email.attachments ?? [];
@@ -809,9 +900,20 @@ function Reader({ email, onBack }: { email: Email; onBack: () => void }) {
           <p className="truncate text-sm text-ink-2">To {email.to.join(", ")}</p>
           <p className="text-xs text-ink-3 tabular-nums sm:hidden">{formatDate(email)}</p>
         </div>
-        <p className="hidden shrink-0 text-xs text-ink-3 tabular-nums sm:block">
-          {formatDate(email)}
-        </p>
+        <div className="flex shrink-0 items-center gap-2">
+          <p className="hidden text-xs text-ink-3 tabular-nums sm:block">{formatDate(email)}</p>
+          <button
+            type="button"
+            onClick={onReply}
+            className={`${iconButton} sm:h-9 sm:w-auto sm:gap-2 sm:px-3.5 sm:text-sm sm:font-medium`}
+            title="Reply (r)"
+            aria-keyshortcuts="r"
+            aria-label="Reply"
+          >
+            <IconReply className="size-4" />
+            <span className="hidden sm:inline">Reply</span>
+          </button>
+        </div>
       </div>
 
       {attachments.length > 0 ? (
@@ -875,7 +977,13 @@ function Reader({ email, onBack }: { email: Email; onBack: () => void }) {
   );
 }
 
-function ComposeDialog({ dialogRef }: { dialogRef: RefObject<HTMLDialogElement | null> }) {
+function ComposeDialog({
+  dialogRef,
+  draft,
+}: {
+  dialogRef: RefObject<HTMLDialogElement | null>;
+  draft: (Draft & { key: number }) | null;
+}) {
   const [to, setTo] = useState("");
   const [subject, setSubject] = useState("");
   const [body, setBody] = useState("");
@@ -883,6 +991,21 @@ function ComposeDialog({ dialogRef }: { dialogRef: RefObject<HTMLDialogElement |
   const [sending, setSending] = useState(false);
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
+  const bodyRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    if (!draft) return;
+    setTo(draft.to);
+    setSubject(draft.subject);
+    setBody(draft.body);
+    setFiles([]);
+    setError("");
+    requestAnimationFrame(() => {
+      bodyRef.current?.focus();
+      bodyRef.current?.setSelectionRange(0, 0);
+      if (bodyRef.current) bodyRef.current.scrollTop = 0;
+    });
+  }, [draft?.key]);
 
   const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
   const tooLarge = totalBytes > MAX_ATTACHMENT_BYTES;
@@ -993,6 +1116,7 @@ function ComposeDialog({ dialogRef }: { dialogRef: RefObject<HTMLDialogElement |
           Message
         </label>
         <textarea
+          ref={bodyRef}
           id="compose-body"
           value={body}
           onChange={(event) => setBody(event.target.value)}
