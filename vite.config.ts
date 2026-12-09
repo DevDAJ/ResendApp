@@ -25,7 +25,10 @@ const config = defineConfig({
   },
   plugins: lazyPlugins(() => [
     tailwindcss(),
-    tanstackStart({ spa: { enabled: true } }),
+    tanstackStart({
+      // index.html lets Cloudflare Pages serve the app for every path (its SPA fallback).
+      spa: { enabled: true, prerender: { outputPath: "/index", autoSubfolderIndex: false } },
+    }),
     viteReact(),
   ]),
 });

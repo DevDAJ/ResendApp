@@ -95,7 +95,7 @@ Connect the repository in Cloudflare Pages:
 - Environment variables: `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY` (Supabase →
   Project Settings → API), `VITE_VAPID_PUBLIC_KEY`
 
-`public/_redirects` sends every path to the app, and `public/_headers` keeps the service
+Pages serves `index.html` for every path (no `404.html` = SPA mode), and `public/_headers` keeps the service
 worker fresh and caches built assets.
 
 ### 7. First sign-in
