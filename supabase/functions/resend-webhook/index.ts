@@ -2,7 +2,7 @@ import { Resend } from "npm:resend@6";
 import { Webhook } from "npm:svix@1";
 
 import { admin } from "../_shared/admin.ts";
-import { type EmailAttachment, pushPayload, safeName, toRow } from "../_shared/lib.ts";
+import { categorize, type EmailAttachment, pushPayload, safeName, toRow } from "../_shared/lib.ts";
 import { notifyAll } from "../_shared/push.ts";
 
 Deno.serve(async (req) => {
@@ -70,17 +70,19 @@ Deno.serve(async (req) => {
     }
   }
 
+  const category = categorize(data.from, (data as { headers?: unknown }).headers);
+
   // Insert only if new, so a retried webhook never notifies twice.
   const { data: inserted, error: insertError } = await admin
     .from("emails")
-    .upsert({ id, ...toRow(data, "in", attachments) }, { onConflict: "id", ignoreDuplicates: true })
+    .upsert({ id, ...toRow(data, "in", attachments), category }, { onConflict: "id", ignoreDuplicates: true })
     .select("id");
   if (insertError) {
     console.error("Could not save email", insertError);
     return new Response("Could not save email", { status: 500 });
   }
 
-  if (inserted.length > 0) {
+  if (inserted.length > 0 && category === "primary") {
     await notifyAll(pushPayload(data, id));
   }
   return new Response("OK");

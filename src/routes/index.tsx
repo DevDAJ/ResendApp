@@ -11,24 +11,31 @@ import {
 import {
   IconArrowLeft,
   IconBell,
+  IconCheck,
   IconFile,
   IconGoogle,
   IconInbox,
   IconLogOut,
   IconMail,
+  IconMailOpen,
+  IconMinus,
   IconMonitor,
   IconMoon,
   IconPaperclip,
   IconPencil,
   IconReply,
+  IconRestore,
   IconSearch,
   IconSun,
+  IconTag,
+  IconTrash,
   IconX,
 } from "../components/icons";
 import { avatarHue, initials, senderName } from "../lib/avatar";
 import { dayLabel } from "../lib/dayLabel";
 import { darkMode, emailDocument } from "../lib/emailDocument";
 import { formatBytes } from "../lib/formatBytes";
+import { inView, VIEWS, type View } from "../lib/mailbox";
 import { htmlToText, replyDraft, type Draft } from "../lib/reply";
 import { safeName } from "../lib/safeName";
 import { searchFilter } from "../lib/searchPattern";
@@ -67,6 +74,9 @@ type Email = {
   html: string;
   attachments: Attachment[];
   createdAt: Date;
+  read: boolean;
+  category: "primary" | "promotions";
+  trashedAt: Date | null;
 };
 
 type EmailRow = {
@@ -79,6 +89,9 @@ type EmailRow = {
   html_body: string;
   attachments: Attachment[];
   created_at: string;
+  read: boolean;
+  category: "primary" | "promotions";
+  trashed_at: string | null;
 };
 
 function fromRow(row: EmailRow): Email {
@@ -92,6 +105,9 @@ function fromRow(row: EmailRow): Email {
     html: row.html_body,
     attachments: row.attachments ?? [],
     createdAt: new Date(row.created_at),
+    read: row.read,
+    category: row.category,
+    trashedAt: row.trashed_at ? new Date(row.trashed_at) : null,
   };
 }
 
@@ -142,8 +158,17 @@ function rowTime(date: Date): string {
   return date.toLocaleDateString("en-GB", { day: "numeric", month: "short" });
 }
 
-function pageQuery(tab: Direction, query: string, offset: number) {
-  let q = getSupabase().from("emails").select("*").eq("direction", tab);
+function pageQuery(view: View, query: string, offset: number) {
+  let q = getSupabase().from("emails").select("*");
+  if (view === "inbox") {
+    q = q.eq("direction", "in").eq("category", "primary").is("trashed_at", null);
+  } else if (view === "promotions") {
+    q = q.eq("direction", "in").eq("category", "promotions").is("trashed_at", null);
+  } else if (view === "sent") {
+    q = q.eq("direction", "out").is("trashed_at", null);
+  } else {
+    q = q.not("trashed_at", "is", null);
+  }
   const filter = searchFilter(query);
   if (filter) q = q.or(filter);
   return q
@@ -254,8 +279,12 @@ function SignIn() {
 }
 
 function Mailbox() {
-  const [tab, setTab] = useState<Direction>("in");
+  const [view, setView] = useState<View>("inbox");
   const [emails, setEmails] = useState<Email[]>([]);
+  const [checked, setChecked] = useState<Set<string>>(new Set());
+  const [unread, setUnread] = useState({ inbox: 0, promotions: 0 });
+  const [reloadKey, setReloadKey] = useState(0);
+  const lastToggled = useRef<number | null>(null);
   const [selected, setSelected] = useState<Email | null>(null);
   const [denied, setDenied] = useState(false);
   const [listError, setListError] = useState("");
@@ -271,8 +300,8 @@ function Mailbox() {
   const composeRef = useRef<HTMLDialogElement>(null);
   const desktopSearchRef = useRef<HTMLInputElement>(null);
   const mobileSearchRef = useRef<HTMLInputElement>(null);
-  const tabRef = useRef(tab);
-  tabRef.current = tab;
+  const viewRef = useRef(view);
+  viewRef.current = view;
   const queryRef = useRef(query);
   queryRef.current = query;
 
@@ -296,8 +325,9 @@ function Mailbox() {
     setLoading(true);
     setEmails([]);
     setHasMore(false);
+    setChecked(new Set());
 
-    pageQuery(tab, query, 0).then(({ data, error }) => {
+    pageQuery(view, query, 0).then(({ data, error }) => {
       if (cancelled) return;
       if (error) {
         setListError("Could not load mail.");
@@ -318,29 +348,42 @@ function Mailbox() {
     return () => {
       cancelled = true;
     };
-  }, [tab, query]);
+  }, [view, query, reloadKey]);
+
+  async function refreshUnread() {
+    const supabase = getSupabase();
+    const count = (category: "primary" | "promotions") =>
+      supabase
+        .from("emails")
+        .select("id", { count: "exact", head: true })
+        .eq("direction", "in")
+        .eq("category", category)
+        .eq("read", false)
+        .is("trashed_at", null);
+    const [inbox, promotions] = await Promise.all([count("primary"), count("promotions")]);
+    setUnread({ inbox: inbox.count ?? 0, promotions: promotions.count ?? 0 });
+  }
 
   useEffect(() => {
+    void refreshUnread();
     const supabase = getSupabase();
     const channel = supabase
-      .channel(`emails-${tab}`)
-      .on(
-        "postgres_changes",
-        { event: "INSERT", schema: "public", table: "emails", filter: `direction=eq.${tab}` },
-        (payload) => {
-          if (searchFilter(queryRef.current) !== null) return;
-          const email = fromRow(payload.new as EmailRow);
-          setEmails((current) =>
-            current.some((e) => e.id === email.id) ? current : [email, ...current],
-          );
-        },
-      )
+      .channel("emails-inserts")
+      .on("postgres_changes", { event: "INSERT", schema: "public", table: "emails" }, (payload) => {
+        void refreshUnread();
+        const row = payload.new as EmailRow;
+        if (!inView(row, viewRef.current) || searchFilter(queryRef.current) !== null) return;
+        const email = fromRow(row);
+        setEmails((current) =>
+          current.some((e) => e.id === email.id) ? current : [email, ...current],
+        );
+      })
       .subscribe();
 
     return () => {
       void supabase.removeChannel(channel);
     };
-  }, [tab]);
+  }, []);
 
   useEffect(() => {
     if ("Notification" in window && Notification.permission !== "granted") {
@@ -353,7 +396,7 @@ function Mailbox() {
     const id = new URLSearchParams(window.location.search).get("email");
     if (id) {
       setDeepLink(id);
-      setTab("in");
+      setView("inbox");
     }
   }, []);
 
@@ -367,16 +410,119 @@ function Mailbox() {
       return;
     }
 
-    setSelected(email);
+    open(email);
     setDeepLink(null);
     history.replaceState(null, "", "/");
   }, [deepLink, emails]);
 
-  function changeTab(next: Direction) {
-    setTab(next);
+  function changeView(next: View) {
+    setView(next);
     setSelected(null);
     setEmails([]);
     setHasMore(false);
+  }
+
+  // Opening a received email marks it read.
+  function open(email: Email) {
+    setSelected(email);
+    if (email.direction === "in" && !email.read) void setRead([email.id], true);
+  }
+
+  // Applies a change to some emails: updates the list right away, then the database.
+  // Rows that leave the current view are dropped and the list reloads so paging stays correct.
+  async function update(
+    ids: string[],
+    patch: { read?: boolean; category?: "primary" | "promotions"; trashed_at?: string | null },
+  ) {
+    if (ids.length === 0) return;
+    const idSet = new Set(ids);
+    const apply = (email: Email): Email => ({
+      ...email,
+      ...(patch.read !== undefined ? { read: patch.read } : {}),
+      ...(patch.category ? { category: patch.category } : {}),
+      ...(patch.trashed_at !== undefined
+        ? { trashedAt: patch.trashed_at ? new Date(patch.trashed_at) : null }
+        : {}),
+    });
+    const stays = (email: Email) =>
+      inView(
+        {
+          direction: email.direction,
+          category: email.category,
+          trashed_at: email.trashedAt?.toISOString() ?? null,
+        },
+        viewRef.current,
+      );
+    const leaving = emails.some((e) => idSet.has(e.id) && !stays(apply(e)));
+
+    setEmails((current) => current.map((e) => (idSet.has(e.id) ? apply(e) : e)).filter(stays));
+    setSelected((current) => {
+      if (!current || !idSet.has(current.id)) return current;
+      const next = apply(current);
+      return stays(next) ? next : null;
+    });
+    setChecked(new Set());
+
+    const { error } = await getSupabase().from("emails").update(patch).in("id", ids);
+    if (error) {
+      setListError("Could not update mail.");
+      setReloadKey((k) => k + 1);
+    } else if (leaving) {
+      setReloadKey((k) => k + 1);
+    }
+    void refreshUnread();
+  }
+
+  const setRead = (ids: string[], read: boolean) => update(ids, { read });
+  const move = (ids: string[], category: "primary" | "promotions") => update(ids, { category });
+  const trash = (ids: string[]) => update(ids, { trashed_at: new Date().toISOString() });
+  const restore = (ids: string[]) => update(ids, { trashed_at: null });
+
+  async function deleteForever(ids: string[]) {
+    if (ids.length === 0) return;
+    const count = ids.length === 1 ? "this email" : `${ids.length} emails`;
+    if (!window.confirm(`Delete ${count} forever? This can't be undone.`)) return;
+
+    const supabase = getSupabase();
+    const idSet = new Set(ids);
+    const paths = emails
+      .filter((e) => idSet.has(e.id))
+      .flatMap((e) => (e.attachments ?? []).map((a) => a.path));
+    if (paths.length > 0) {
+      const { error } = await supabase.storage.from("mail").remove(paths);
+      if (error) {
+        setListError("Could not delete attachments.");
+        return;
+      }
+    }
+    const { error } = await supabase.from("emails").delete().in("id", ids);
+    if (error) {
+      setListError("Could not delete mail.");
+      return;
+    }
+    setChecked(new Set());
+    setSelected((current) => (current && idSet.has(current.id) ? null : current));
+    setReloadKey((k) => k + 1);
+  }
+
+  function toggleChecked(index: number, shift: boolean) {
+    const id = emails[index]?.id;
+    if (!id) return;
+    setChecked((current) => {
+      const next = new Set(current);
+      const on = !current.has(id);
+      const from = shift && lastToggled.current !== null ? lastToggled.current : index;
+      const [a, b] = from < index ? [from, index] : [index, from];
+      for (let i = a; i <= b; i++) {
+        const rowId = emails[i]?.id;
+        if (rowId) {
+          if (on) next.add(rowId);
+          else next.delete(rowId);
+        }
+      }
+      return next;
+    });
+    lastToggled.current = index;
   }
 
   function openCompose() {
@@ -396,12 +542,12 @@ function Mailbox() {
     if (loadingMore) return;
     setLoadingMore(true);
     const offset = emails.length;
-    const requestedTab = tabRef.current;
+    const requestedView = viewRef.current;
     const requestedQuery = queryRef.current;
     try {
-      const { data, error } = await pageQuery(requestedTab, requestedQuery, offset);
+      const { data, error } = await pageQuery(requestedView, requestedQuery, offset);
 
-      if (tabRef.current !== requestedTab || queryRef.current !== requestedQuery) return;
+      if (viewRef.current !== requestedView || queryRef.current !== requestedQuery) return;
 
       if (error) {
         setListError("Could not load mail.");
@@ -415,7 +561,7 @@ function Mailbox() {
       });
       setHasMore((data?.length ?? 0) === PAGE_SIZE);
     } catch {
-      if (tabRef.current !== requestedTab || queryRef.current !== requestedQuery) return;
+      if (viewRef.current !== requestedView || queryRef.current !== requestedQuery) return;
       setListError("Could not load mail.");
     } finally {
       setLoadingMore(false);
@@ -466,7 +612,7 @@ function Mailbox() {
               ? emails[0]
               : emails[Math.max(index - 1, 0)];
         if (next) {
-          setSelected(next);
+          open(next);
           requestAnimationFrame(() => {
             document
               .querySelector<HTMLElement>(`[data-email-id="${CSS.escape(next.id)}"]`)
@@ -501,8 +647,27 @@ function Mailbox() {
         return;
       }
 
+      if (event.key === "x" && selected) {
+        const index = emails.findIndex((e) => e.id === selected.id);
+        if (index !== -1) toggleChecked(index, false);
+        return;
+      }
+
+      if (event.key === "u" && selected && selected.direction === "in") {
+        void setRead([selected.id], !selected.read);
+        return;
+      }
+
+      if ((event.key === "#" || event.key === "Delete") && selected && view !== "trash") {
+        event.preventDefault();
+        void trash([selected.id]);
+        return;
+      }
+
       if (event.key === "Escape") {
-        if (selected) {
+        if (checked.size > 0) {
+          setChecked(new Set());
+        } else if (selected) {
           setSelected(null);
         }
       }
@@ -510,7 +675,7 @@ function Mailbox() {
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [emails, selected]);
+  }, [emails, selected, checked, view]);
 
   const searchInput = (
     <div className="relative hidden flex-1 md:block md:max-w-md">
@@ -581,31 +746,32 @@ function Mailbox() {
           </span>
         </div>
 
-        <div className="flex rounded-lg bg-paper p-0.5 ring-1 ring-line">
-          <button
-            type="button"
-            aria-pressed={tab === "in"}
-            onClick={() => changeTab("in")}
-            className={`h-8 rounded-md px-3 text-sm font-medium transition-colors duration-150 ${
-              tab === "in"
-                ? "bg-raised text-ink shadow-[0_1px_2px_rgb(0_0_0/0.08)]"
-                : "text-ink-2 hover:text-ink"
-            }`}
-          >
-            Inbox
-          </button>
-          <button
-            type="button"
-            aria-pressed={tab === "out"}
-            onClick={() => changeTab("out")}
-            className={`h-8 rounded-md px-3 text-sm font-medium transition-colors duration-150 ${
-              tab === "out"
-                ? "bg-raised text-ink shadow-[0_1px_2px_rgb(0_0_0/0.08)]"
-                : "text-ink-2 hover:text-ink"
-            }`}
-          >
-            Sent
-          </button>
+        <div className="flex min-w-0 overflow-x-auto rounded-lg bg-paper p-0.5 ring-1 ring-line [scrollbar-width:none]">
+          {VIEWS.map((item) => {
+            const count =
+              item.id === "inbox" ? unread.inbox : item.id === "promotions" ? unread.promotions : 0;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                aria-pressed={view === item.id}
+                onClick={() => changeView(item.id)}
+                className={`flex h-8 shrink-0 items-center rounded-md px-2.5 text-[13px] font-medium transition-colors duration-150 sm:px-3 sm:text-sm ${
+                  view === item.id
+                    ? "bg-raised text-ink shadow-[0_1px_2px_rgb(0_0_0/0.08)]"
+                    : "text-ink-2 hover:text-ink"
+                }`}
+              >
+                {item.label}
+                {count > 0 ? (
+                  <span className="ml-1.5 rounded-full bg-accent px-1.5 text-[11px] leading-4 font-semibold text-accent-ink tabular-nums">
+                    {count}
+                    <span className="sr-only"> unread</span>
+                  </span>
+                ) : null}
+              </button>
+            );
+          })}
         </div>
 
         {searchInput}
@@ -682,65 +848,122 @@ function Mailbox() {
             <div className="flex flex-col items-center px-6 py-16 text-center">
               <IconInbox className="size-8 text-ink-3" />
               <p className="mt-3 text-sm font-medium text-ink">
-                {searchFilter(query)
-                  ? `No results for "${search}"`
-                  : tab === "in"
-                    ? "No mail yet"
-                    : "Nothing sent yet"}
+                {searchFilter(query) ? `No results for "${search}"` : EMPTY[view][0]}
               </p>
               <p className="mt-1 text-sm text-ink-2">
                 {searchFilter(query)
                   ? "Try a sender, a subject or a word from the message."
-                  : tab === "in"
-                    ? "Mail sent to your domain appears here as it arrives."
-                    : "Mail you send from Compose appears here."}
+                  : EMPTY[view][1]}
               </p>
             </div>
           ) : (
             <>
+              {checked.size > 0 ? (
+                <SelectionBar
+                  view={view}
+                  count={checked.size}
+                  total={emails.length}
+                  onToggleAll={() =>
+                    setChecked(
+                      checked.size === emails.length ? new Set() : new Set(emails.map((e) => e.id)),
+                    )
+                  }
+                  onClear={() => setChecked(new Set())}
+                  onRead={(read) => void setRead([...checked], read)}
+                  onMove={(category) => void move([...checked], category)}
+                  onTrash={() => void trash([...checked])}
+                  onRestore={() => void restore([...checked])}
+                  onDelete={() => void deleteForever([...checked])}
+                />
+              ) : null}
               {groupByDay(emails).map((group) => (
                 <div key={group.label}>
-                  <div className="sticky top-0 z-10 border-b border-line bg-paper/95 px-4 py-1.5 text-xs font-medium text-ink-3 backdrop-blur">
+                  <div
+                    className={`sticky z-10 border-b border-line bg-paper/95 px-4 py-1.5 text-xs font-medium text-ink-3 backdrop-blur ${checked.size > 0 ? "top-12" : "top-0"}`}
+                  >
                     {group.label}
                   </div>
                   <ul>
                     {group.items.map((email) => {
-                      const counterpart = tab === "in" ? email.from : (email.to[0] ?? "");
-                      const displayName =
-                        tab === "in"
-                          ? senderName(email.from)
-                          : email.to.map((addr) => senderName(addr)).join(", ");
+                      const incoming = email.direction === "in";
+                      const counterpart = incoming ? email.from : (email.to[0] ?? "");
+                      const displayName = incoming
+                        ? senderName(email.from)
+                        : email.to.map((addr) => senderName(addr)).join(", ");
                       const snippet = (email.text || htmlToText(email.html))
                         .replace(/\s+/g, " ")
                         .trim()
                         .slice(0, 160);
                       const isSelected = selected?.id === email.id;
+                      const isChecked = checked.has(email.id);
+                      const isUnread = incoming && !email.read;
+                      const index = emails.indexOf(email);
                       return (
-                        <li key={email.id}>
+                        <li
+                          key={email.id}
+                          className={`group relative flex border-b border-line transition-colors duration-150 ${
+                            isSelected || isChecked ? "bg-accent-soft" : "hover:bg-panel"
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            role="checkbox"
+                            aria-checked={isChecked}
+                            aria-label={`Select email from ${displayName || counterpart}`}
+                            onClick={(event) => toggleChecked(index, event.shiftKey)}
+                            className="flex shrink-0 items-start py-2.5 pr-0 pl-4"
+                          >
+                            <span className="flex size-8 items-center justify-center">
+                              {isChecked || checked.size > 0 ? (
+                                <CheckBox on={isChecked} />
+                              ) : (
+                                <>
+                                  <span className="group-hover:hidden">
+                                    <Avatar addr={counterpart} />
+                                  </span>
+                                  <span className="hidden group-hover:block">
+                                    <CheckBox on={false} />
+                                  </span>
+                                </>
+                              )}
+                            </span>
+                          </button>
                           <button
                             type="button"
                             data-email-id={email.id}
-                            onClick={() => setSelected(email)}
+                            onClick={() => open(email)}
                             aria-current={isSelected ? "true" : undefined}
-                            className={`group flex w-full gap-3 border-b border-line px-4 py-2.5 text-left transition-colors duration-150 ${
-                              isSelected ? "bg-accent-soft" : "hover:bg-panel"
-                            }`}
+                            className="min-w-0 flex-1 py-2.5 pr-4 pl-3 text-left"
                           >
-                            <Avatar addr={counterpart} />
-                            <div className="min-w-0 flex-1">
+                            <div className="min-w-0">
                               <div className="flex items-baseline gap-2">
-                                <span className="truncate text-sm leading-5 font-semibold text-ink">
-                                  {tab === "out" ? (
+                                <span
+                                  className={`truncate text-sm leading-5 text-ink ${isUnread ? "font-semibold" : "font-medium"}`}
+                                >
+                                  {incoming ? null : (
                                     <span className="font-normal text-ink-3">To: </span>
-                                  ) : null}
-                                  {displayName || (tab === "in" ? email.from : email.to.join(", "))}
+                                  )}
+                                  {displayName || (incoming ? email.from : email.to.join(", "))}
                                 </span>
-                                <span className="ml-auto shrink-0 text-xs text-ink-3 tabular-nums">
+                                {isUnread ? (
+                                  <span className="ml-auto size-2 shrink-0 self-center rounded-full bg-accent">
+                                    <span className="sr-only">Unread</span>
+                                  </span>
+                                ) : null}
+                                <span
+                                  className={`${isUnread ? "" : "ml-auto"} shrink-0 text-xs text-ink-3 tabular-nums`}
+                                >
                                   {rowTime(email.createdAt)}
                                 </span>
                               </div>
                               <p
-                                className={`truncate text-sm leading-5 ${email.subject ? "text-ink" : "text-ink-3"}`}
+                                className={`truncate text-sm leading-5 ${
+                                  !email.subject
+                                    ? "text-ink-3"
+                                    : isUnread
+                                      ? "font-semibold text-ink"
+                                      : "text-ink-2"
+                                }`}
                               >
                                 {email.subject || "(no subject)"}
                               </p>
@@ -786,8 +1009,17 @@ function Mailbox() {
           {selected ? (
             <Reader
               email={selected}
+              view={view}
               onBack={() => setSelected(null)}
               onReply={() => reply(selected)}
+              onUnread={() => {
+                void setRead([selected.id], false);
+                setSelected(null);
+              }}
+              onMove={(category) => void move([selected.id], category)}
+              onTrash={() => void trash([selected.id])}
+              onRestore={() => void restore([selected.id])}
+              onDelete={() => void deleteForever([selected.id])}
             />
           ) : (
             <div className="flex h-full flex-col items-center justify-center text-center">
@@ -803,6 +1035,13 @@ function Mailbox() {
   );
 }
 
+const EMPTY: Record<View, [string, string]> = {
+  inbox: ["No mail yet", "Mail sent to your domain appears here as it arrives."],
+  promotions: ["No promotions", "LinkedIn and newsletter mail lands here."],
+  sent: ["Nothing sent yet", "Mail you send from Compose appears here."],
+  trash: ["Trash is empty", "Deleted mail stays here until you delete it forever."],
+};
+
 function groupByDay(emails: Email[]): { label: string; items: Email[] }[] {
   const groups: { label: string; items: Email[] }[] = [];
   for (const email of emails) {
@@ -817,15 +1056,167 @@ function groupByDay(emails: Email[]): { label: string; items: Email[] }[] {
   return groups;
 }
 
+function CheckBox({ on, partial = false }: { on: boolean; partial?: boolean }) {
+  return (
+    <span
+      className={`flex size-[18px] items-center justify-center rounded-[5px] border ${
+        on || partial ? "border-accent bg-accent text-accent-ink" : "border-ink-3"
+      }`}
+    >
+      {on ? <IconCheck className="size-3" /> : partial ? <IconMinus className="size-3" /> : null}
+    </span>
+  );
+}
+
+function SelectionBar({
+  view,
+  count,
+  total,
+  onToggleAll,
+  onClear,
+  onRead,
+  onMove,
+  onTrash,
+  onRestore,
+  onDelete,
+}: {
+  view: View;
+  count: number;
+  total: number;
+  onToggleAll: () => void;
+  onClear: () => void;
+  onRead: (read: boolean) => void;
+  onMove: (category: "primary" | "promotions") => void;
+  onTrash: () => void;
+  onRestore: () => void;
+  onDelete: () => void;
+}) {
+  const all = count === total;
+  return (
+    <div className="sticky top-0 z-20 flex h-12 items-center gap-1 border-b border-line bg-panel px-3">
+      <button
+        type="button"
+        role="checkbox"
+        aria-checked={all ? true : "mixed"}
+        aria-label="Select all"
+        onClick={onToggleAll}
+        className="flex size-9 items-center justify-center"
+      >
+        <CheckBox on={all} partial={!all} />
+      </button>
+      <span className="mr-auto text-sm text-ink-2 tabular-nums">{count} selected</span>
+      {view === "trash" ? (
+        <>
+          <button
+            type="button"
+            onClick={onRestore}
+            className={iconButton}
+            aria-label="Restore"
+            title="Restore"
+          >
+            <IconRestore className="size-4" />
+          </button>
+          <button
+            type="button"
+            onClick={onDelete}
+            className={`${iconButton} text-danger`}
+            aria-label="Delete forever"
+            title="Delete forever"
+          >
+            <IconTrash className="size-4" />
+          </button>
+        </>
+      ) : (
+        <>
+          {view !== "sent" ? (
+            <>
+              <button
+                type="button"
+                onClick={() => onRead(true)}
+                className={iconButton}
+                aria-label="Mark as read"
+                title="Mark as read"
+              >
+                <IconMailOpen className="size-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onRead(false)}
+                className={iconButton}
+                aria-label="Mark as unread"
+                title="Mark as unread"
+              >
+                <IconMail className="size-4" />
+              </button>
+            </>
+          ) : null}
+          {view === "inbox" ? (
+            <button
+              type="button"
+              onClick={() => onMove("promotions")}
+              className={iconButton}
+              aria-label="Move to Promotions"
+              title="Move to Promotions"
+            >
+              <IconTag className="size-4" />
+            </button>
+          ) : view === "promotions" ? (
+            <button
+              type="button"
+              onClick={() => onMove("primary")}
+              className={iconButton}
+              aria-label="Move to Inbox"
+              title="Move to Inbox"
+            >
+              <IconInbox className="size-4" />
+            </button>
+          ) : null}
+          <button
+            type="button"
+            onClick={onTrash}
+            className={iconButton}
+            aria-label="Move to Trash"
+            title="Move to Trash"
+          >
+            <IconTrash className="size-4" />
+          </button>
+        </>
+      )}
+      <button
+        type="button"
+        onClick={onClear}
+        className={iconButton}
+        aria-label="Clear selection"
+        title="Clear selection (Esc)"
+      >
+        <IconX className="size-4" />
+      </button>
+    </div>
+  );
+}
+
 function Reader({
   email,
+  view,
   onBack,
   onReply,
+  onUnread,
+  onMove,
+  onTrash,
+  onRestore,
+  onDelete,
 }: {
   email: Email;
+  view: View;
   onBack: () => void;
   onReply: () => void;
+  onUnread: () => void;
+  onMove: (category: "primary" | "promotions") => void;
+  onTrash: () => void;
+  onRestore: () => void;
+  onDelete: () => void;
 }) {
+  const inTrash = view === "trash";
   const [attachmentError, setAttachmentError] = useState("");
   const [attachmentUrls, setAttachmentUrls] = useState<Record<string, string>>({});
   const attachments = email.attachments ?? [];
@@ -878,7 +1269,7 @@ function Reader({
         className={`${buttonGhost} -ml-2 self-start md:hidden`}
       >
         <IconArrowLeft className="size-4" />
-        {email.direction === "in" ? "Inbox" : "Sent"}
+        {VIEWS.find((v) => v.id === view)?.label}
       </button>
 
       <h2 className="text-xl font-semibold tracking-tight text-ink text-balance">
@@ -900,19 +1291,91 @@ function Reader({
           <p className="truncate text-sm text-ink-2">To {email.to.join(", ")}</p>
           <p className="text-xs text-ink-3 tabular-nums sm:hidden">{formatDate(email)}</p>
         </div>
-        <div className="flex shrink-0 items-center gap-2">
-          <p className="hidden text-xs text-ink-3 tabular-nums sm:block">{formatDate(email)}</p>
-          <button
-            type="button"
-            onClick={onReply}
-            className={`${iconButton} sm:h-9 sm:w-auto sm:gap-2 sm:px-3.5 sm:text-sm sm:font-medium`}
-            title="Reply (r)"
-            aria-keyshortcuts="r"
-            aria-label="Reply"
-          >
-            <IconReply className="size-4" />
-            <span className="hidden sm:inline">Reply</span>
-          </button>
+        <div className="flex shrink-0 items-center gap-1">
+          <p className="mr-1 hidden text-xs text-ink-3 tabular-nums lg:block">
+            {formatDate(email)}
+          </p>
+          {inTrash ? (
+            <>
+              <button
+                type="button"
+                onClick={onRestore}
+                className={iconButton}
+                aria-label="Restore"
+                title="Restore"
+              >
+                <IconRestore className="size-4" />
+              </button>
+              <button
+                type="button"
+                onClick={onDelete}
+                className={`${iconButton} text-danger`}
+                aria-label="Delete forever"
+                title="Delete forever"
+              >
+                <IconTrash className="size-4" />
+              </button>
+            </>
+          ) : (
+            <>
+              {email.direction === "in" ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={onUnread}
+                    className={iconButton}
+                    aria-label="Mark as unread"
+                    title="Mark as unread (u)"
+                    aria-keyshortcuts="u"
+                  >
+                    <IconMail className="size-4" />
+                  </button>
+                  {email.category === "primary" ? (
+                    <button
+                      type="button"
+                      onClick={() => onMove("promotions")}
+                      className={iconButton}
+                      aria-label="Move to Promotions"
+                      title="Move to Promotions"
+                    >
+                      <IconTag className="size-4" />
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => onMove("primary")}
+                      className={iconButton}
+                      aria-label="Move to Inbox"
+                      title="Move to Inbox"
+                    >
+                      <IconInbox className="size-4" />
+                    </button>
+                  )}
+                </>
+              ) : null}
+              <button
+                type="button"
+                onClick={onTrash}
+                className={iconButton}
+                aria-label="Move to Trash"
+                title="Move to Trash (#)"
+                aria-keyshortcuts="#"
+              >
+                <IconTrash className="size-4" />
+              </button>
+              <button
+                type="button"
+                onClick={onReply}
+                className={`${iconButton} sm:h-9 sm:w-auto sm:gap-2 sm:px-3.5 sm:text-sm sm:font-medium`}
+                title="Reply (r)"
+                aria-keyshortcuts="r"
+                aria-label="Reply"
+              >
+                <IconReply className="size-4" />
+                <span className="hidden sm:inline">Reply</span>
+              </button>
+            </>
+          )}
         </div>
       </div>
 

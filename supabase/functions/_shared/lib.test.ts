@@ -1,5 +1,6 @@
 import { assertEquals } from "jsr:@std/assert";
 import {
+  categorize,
   MAX_ATTACHMENTS,
   MAX_ATTACHMENT_BYTES,
   MAX_BODY,
@@ -166,4 +167,24 @@ Deno.test("pushPayload truncates long values and keeps strings", () => {
 Deno.test("attachment constants are set", () => {
   assertEquals(MAX_ATTACHMENT_BYTES, 25 * 1024 * 1024);
   assertEquals(MAX_ATTACHMENTS, 10);
+});
+
+Deno.test("categorize marks linkedin mail as promotions", () => {
+  assertEquals(categorize("jobs-noreply@linkedin.com", null), "promotions");
+  assertEquals(categorize("Name <x@e.linkedin.com>", null), "promotions");
+});
+
+Deno.test("categorize does not misclassify lookalike domains", () => {
+  assertEquals(categorize("person@notlinkedin.com", null), "primary");
+});
+
+Deno.test("categorize marks bulk mail headers as promotions", () => {
+  assertEquals(categorize("news@example.com", { "List-Unsubscribe": "<mailto:u@example.com>" }), "promotions");
+  assertEquals(categorize("news@example.com", { "list-id": "<list.example.com>" }), "promotions");
+  assertEquals(categorize("news@example.com", { Precedence: "bulk" }), "promotions");
+});
+
+Deno.test("categorize keeps normal mail primary", () => {
+  assertEquals(categorize("person@example.com", { subject: "x" }), "primary");
+  assertEquals(categorize("person@example.com", null), "primary");
 });

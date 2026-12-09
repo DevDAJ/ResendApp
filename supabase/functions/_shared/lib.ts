@@ -11,6 +11,8 @@ export type EmailAttachment = {
   path: string;
 };
 
+export type Category = "primary" | "promotions";
+
 export type EmailRow = {
   direction: "in" | "out";
   from_addr: string;
@@ -79,6 +81,37 @@ export function parseUploads(list: unknown, uid: string): Upload[] | null {
   }
 
   return parsed;
+}
+
+export function categorize(from: unknown, headers: unknown): Category {
+  const raw = typeof from === "string" ? from : "";
+  const match = raw.match(/<([^<>]+)>\s*$/);
+  const address = (match ? match[1] : raw).trim().toLowerCase();
+  const at = address.lastIndexOf("@");
+  const domain = at === -1 ? "" : address.slice(at + 1);
+  if (domain === "linkedin.com" || domain.endsWith(".linkedin.com")) {
+    return "promotions";
+  }
+
+  if (headers && typeof headers === "object") {
+    const record = headers as Record<string, unknown>;
+    const lower: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(record)) {
+      lower[key.toLowerCase()] = value;
+    }
+    if ("list-unsubscribe" in lower || "list-id" in lower) {
+      return "promotions";
+    }
+    const precedence = lower["precedence"];
+    if (typeof precedence === "string") {
+      const value = precedence.trim().toLowerCase();
+      if (value === "bulk" || value === "list") {
+        return "promotions";
+      }
+    }
+  }
+
+  return "primary";
 }
 
 export function pushPayload(
