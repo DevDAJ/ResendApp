@@ -27,7 +27,7 @@ import {
 } from "../components/icons";
 import { avatarHue, initials, senderName } from "../lib/avatar";
 import { dayLabel } from "../lib/dayLabel";
-import { declaresColours, emailDocument } from "../lib/emailDocument";
+import { darkMode, emailDocument } from "../lib/emailDocument";
 import { formatBytes } from "../lib/formatBytes";
 import { htmlToText, replyDraft, type Draft } from "../lib/reply";
 import { safeName } from "../lib/safeName";
@@ -864,7 +864,7 @@ function Reader({
 
   const body = emailDocument(email.html, email.text);
   const plain = !email.html.trim();
-  const themed = !declaresColours(email.html);
+  const themed = darkMode(email.html) !== "none";
 
   const fromName = senderName(email.from);
   const fromAddress = email.from.trim();
