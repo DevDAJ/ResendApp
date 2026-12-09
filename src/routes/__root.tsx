@@ -2,6 +2,7 @@ import { HeadContent, Scripts, createRootRoute } from "@tanstack/react-router";
 import { useEffect } from "react";
 
 import appCss from "../styles.css?url";
+import { themeScript } from "../lib/theme";
 
 export const Route = createRootRoute({
   head: () => ({
@@ -18,7 +19,13 @@ export const Route = createRootRoute({
       },
       {
         name: "theme-color",
-        content: "#111827",
+        content: "#f3f1ed",
+        media: "(prefers-color-scheme: light)",
+      },
+      {
+        name: "theme-color",
+        content: "#16161a",
+        media: "(prefers-color-scheme: dark)",
       },
     ],
     links: [
@@ -40,6 +47,7 @@ export const Route = createRootRoute({
         href: "/icon.svg",
       },
     ],
+    scripts: [{ children: themeScript }],
   }),
   shellComponent: RootDocument,
 });
@@ -56,7 +64,7 @@ function RootDocument({ children }: { children: React.ReactNode }) {
       <head>
         <HeadContent />
       </head>
-      <body className="min-h-dvh bg-gray-50 text-gray-900 antialiased dark:bg-gray-950 dark:text-gray-100">
+      <body className="min-h-dvh bg-paper font-sans text-ink antialiased">
         {children}
         <Scripts />
       </body>
