@@ -5,6 +5,8 @@ import {
   useState,
   type ChangeEvent,
   type FormEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
   type RefObject,
 } from "react";
 
@@ -308,10 +310,75 @@ function Mailbox() {
   const composeRef = useRef<HTMLDialogElement>(null);
   const desktopSearchRef = useRef<HTMLInputElement>(null);
   const mobileSearchRef = useRef<HTMLInputElement>(null);
+  const mainRef = useRef<HTMLElement>(null);
+  const dragRef = useRef<{
+    onMove: (e: PointerEvent) => void;
+    onEnd: () => void;
+  } | null>(null);
   const viewRef = useRef(view);
   viewRef.current = view;
   const queryRef = useRef(query);
   queryRef.current = query;
+
+  function setListWidth(px: number, save = false) {
+    const main = mainRef.current;
+    if (!main) return;
+    const width = Math.round(Math.min(Math.max(px, 280), main.clientWidth - 360));
+    main.style.setProperty("--list-w", `${width}px`);
+    if (save) localStorage.setItem("listWidth", String(width));
+  }
+
+  function startResize(event: ReactPointerEvent<HTMLDivElement>) {
+    const main = mainRef.current;
+    if (!main) return;
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    document.body.style.userSelect = "none";
+    const onMove = (e: PointerEvent) => {
+      setListWidth(e.clientX - main.getBoundingClientRect().left);
+    };
+    const onEnd = () => {
+      document.body.style.userSelect = "";
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onEnd);
+      window.removeEventListener("pointercancel", onEnd);
+      const value = main.style.getPropertyValue("--list-w");
+      const n = Number.parseInt(value, 10);
+      if (Number.isFinite(n)) localStorage.setItem("listWidth", String(n));
+      dragRef.current = null;
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onEnd);
+    window.addEventListener("pointercancel", onEnd);
+    dragRef.current = { onMove, onEnd };
+  }
+
+  function resizeByKey(event: ReactKeyboardEvent<HTMLDivElement>) {
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    event.preventDefault();
+    const main = mainRef.current;
+    if (!main) return;
+    const current = Number.parseInt(main.style.getPropertyValue("--list-w"), 10);
+    const base = Number.isFinite(current) ? current : 384; // 24rem default
+    setListWidth(base + (event.key === "ArrowRight" ? 16 : -16), true);
+  }
+
+  useEffect(() => {
+    const main = mainRef.current;
+    if (!main) return;
+    const saved = Number.parseInt(localStorage.getItem("listWidth") ?? "", 10);
+    if (Number.isFinite(saved) && saved > 0) {
+      main.style.setProperty("--list-w", `${Math.round(saved)}px`);
+    }
+    return () => {
+      if (dragRef.current) {
+        document.body.style.userSelect = "";
+        window.removeEventListener("pointermove", dragRef.current.onMove);
+        window.removeEventListener("pointerup", dragRef.current.onEnd);
+        window.removeEventListener("pointercancel", dragRef.current.onEnd);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     const timeout = setTimeout(() => {
@@ -762,7 +829,7 @@ function Mailbox() {
           ) : null}
         </div>
 
-        <div className="flex min-w-0 overflow-x-auto rounded-lg bg-paper p-0.5 ring-1 ring-line [scrollbar-width:none]">
+        <div className="hidden min-w-0 overflow-x-auto rounded-lg bg-paper p-0.5 ring-1 ring-line [scrollbar-width:none] md:flex">
           {VIEWS.map((item) => {
             const count =
               item.id === "inbox" ? unread.inbox : item.id === "promotions" ? unread.promotions : 0;
@@ -789,6 +856,23 @@ function Mailbox() {
             );
           })}
         </div>
+        <select
+          aria-label="Mailbox"
+          value={view}
+          onChange={(e) => changeView(e.target.value as View)}
+          className="h-8 min-w-0 rounded-lg border border-line bg-raised px-2 text-sm font-medium text-ink focus:border-accent focus:outline-none md:hidden"
+        >
+          {VIEWS.map((item) => {
+            const count =
+              item.id === "inbox" ? unread.inbox : item.id === "promotions" ? unread.promotions : 0;
+            return (
+              <option key={item.id} value={item.id}>
+                {item.label}
+                {count > 0 ? ` (${count})` : ""}
+              </option>
+            );
+          })}
+        </select>
 
         {searchInput}
 
@@ -836,7 +920,10 @@ function Mailbox() {
         </p>
       ) : null}
 
-      <main className="grid min-h-0 flex-1 md:grid-cols-[minmax(20rem,26rem)_minmax(0,1fr)]">
+      <main
+        ref={mainRef}
+        className="relative grid min-h-0 flex-1 md:grid-cols-[var(--list-w,24rem)_minmax(0,1fr)]"
+      >
         <section
           className={`min-h-0 overflow-y-auto border-line md:border-r ${selected ? "hidden md:block" : "block"}`}
         >
@@ -1044,6 +1131,16 @@ function Mailbox() {
             </div>
           )}
         </section>
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize email list"
+          tabIndex={0}
+          onPointerDown={startResize}
+          onKeyDown={resizeByKey}
+          className="absolute inset-y-0 z-20 hidden w-2 -translate-x-1/2 cursor-col-resize hover:bg-accent/30 focus-visible:bg-accent/30 focus-visible:outline-none md:block"
+          style={{ left: "var(--list-w,24rem)" }}
+        />
       </main>
 
       <ComposeDialog dialogRef={composeRef} draft={draft} />
@@ -1295,17 +1392,16 @@ function Reader({
       <div className="flex items-start gap-3">
         <Avatar addr={email.from} size="size-10" />
         <div className="min-w-0 flex-1">
-          <p className="text-sm font-semibold text-ink">
+          <p className="truncate text-sm font-semibold text-ink">
             {fromName || fromAddress}
             {showAddress ? (
-              <span className="font-normal text-ink-3">
-                {" "}
+              <span className="block truncate font-normal text-ink-3">
                 &lt;{fromAddress.replace(/^.*<|>$/g, "")}&gt;
               </span>
             ) : null}
           </p>
           <p className="truncate text-sm text-ink-2">To {email.to.join(", ")}</p>
-          <p className="text-xs text-ink-3 tabular-nums sm:hidden">{formatDate(email)}</p>
+          <p className="text-xs text-ink-3 tabular-nums lg:hidden">{formatDate(email)}</p>
         </div>
         <div className="flex shrink-0 items-center gap-1">
           <p className="mr-1 hidden text-xs text-ink-3 tabular-nums lg:block">

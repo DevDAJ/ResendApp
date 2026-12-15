@@ -76,13 +76,13 @@ Deno.serve(async (req) => {
   const { data: inserted, error: insertError } = await admin
     .from("emails")
     .upsert({ id, ...toRow(data, "in", attachments), category }, { onConflict: "id", ignoreDuplicates: true })
-    .select("id");
+    .select("id, category");
   if (insertError) {
     console.error("Could not save email", insertError);
     return new Response("Could not save email", { status: 500 });
   }
 
-  if (inserted.length > 0 && category === "primary") {
+  if (inserted.length > 0 && inserted[0].category === "primary") {
     await notifyAll(pushPayload(data, id));
   }
   return new Response("OK");
