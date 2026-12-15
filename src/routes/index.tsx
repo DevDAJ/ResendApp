@@ -1138,7 +1138,7 @@ function Mailbox() {
           tabIndex={0}
           onPointerDown={startResize}
           onKeyDown={resizeByKey}
-          className="absolute inset-y-0 z-20 hidden w-2 -translate-x-1/2 cursor-col-resize hover:bg-accent/30 focus-visible:bg-accent/30 focus-visible:outline-none md:block"
+          className="absolute inset-y-0 z-20 hidden w-2 -translate-x-1/2 cursor-col-resize touch-none pointer-coarse:w-6 hover:bg-accent/30 focus-visible:bg-accent/30 focus-visible:outline-none md:block"
           style={{ left: "var(--list-w,24rem)" }}
         />
       </main>
