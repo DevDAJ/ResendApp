@@ -8,6 +8,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   type RefObject,
+  type TouchEvent as ReactTouchEvent,
 } from "react";
 
 import {
@@ -162,6 +163,8 @@ function rowTime(date: Date): string {
   return date.toLocaleDateString("en-GB", { day: "numeric", month: "short" });
 }
 
+const cacheKey = (view: View, query: string) => `${view}\u0000${query}`;
+
 function pageQuery(view: View, query: string, offset: number) {
   let q = getSupabase().from("emails").select("*");
   if (view === "inbox") {
@@ -186,7 +189,7 @@ function App() {
 
   if (loading) {
     return (
-      <main className="flex min-h-dvh flex-col items-center justify-center gap-4 bg-paper p-6">
+      <main className="flex min-h-dvh flex-col items-center justify-center gap-4 bg-paper p-6 pt-[max(1.5rem,env(safe-area-inset-top))] pb-[max(1.5rem,env(safe-area-inset-bottom))]">
         <div className="flex size-12 items-center justify-center rounded-xl bg-accent text-accent-ink">
           <IconMail className="size-6" />
         </div>
@@ -255,8 +258,8 @@ function SignIn() {
   }
 
   return (
-    <main className="relative flex min-h-dvh flex-col items-center justify-center bg-paper p-6">
-      <ThemeButton className="absolute right-3 top-3" />
+    <main className="relative flex min-h-dvh flex-col items-center justify-center bg-paper p-6 pt-[max(1.5rem,env(safe-area-inset-top))] pb-[max(1.5rem,env(safe-area-inset-bottom))]">
+      <ThemeButton className="absolute right-[max(0.75rem,env(safe-area-inset-right))] top-[max(0.75rem,env(safe-area-inset-top))]" />
       <div className="flex flex-col items-center text-center">
         <div className="flex size-12 items-center justify-center rounded-xl bg-accent text-accent-ink">
           <IconMail className="size-6" />
@@ -300,6 +303,7 @@ function Mailbox() {
   const [denied, setDenied] = useState(false);
   const [listError, setListError] = useState("");
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [showNotify, setShowNotify] = useState(false);
   const [notifyMessage, setNotifyMessage] = useState("");
   const [deepLink, setDeepLink] = useState<string | null>(null);
@@ -312,14 +316,32 @@ function Mailbox() {
   const desktopSearchRef = useRef<HTMLInputElement>(null);
   const mobileSearchRef = useRef<HTMLInputElement>(null);
   const mainRef = useRef<HTMLElement>(null);
+  const listRef = useRef<HTMLElement>(null);
+  const pullRef = useRef<HTMLDivElement>(null);
+  const pullIconRef = useRef<HTMLSpanElement>(null);
+  const pullStart = useRef<number | null>(null);
+  const pullDistance = useRef(0);
+  const loadedFor = useRef<{ view: View; query: string } | null>(null);
+  const refreshRef = useRef<() => void>(() => {});
   const dragRef = useRef<{
     onMove: (e: PointerEvent) => void;
     onEnd: () => void;
   } | null>(null);
+  const cache = useRef(new Map<string, { emails: Email[]; hasMore: boolean }>());
+  const arrived = useRef(new Set<string>());
   const viewRef = useRef(view);
   viewRef.current = view;
   const queryRef = useRef(query);
   queryRef.current = query;
+  const emailsRef = useRef(emails);
+  emailsRef.current = emails;
+
+  function markArrived(ids: string[]) {
+    for (const id of ids) arrived.current.add(id);
+    setTimeout(() => {
+      for (const id of ids) arrived.current.delete(id);
+    }, 1000);
+  }
 
   function setListWidth(px: number, save = false) {
     const main = mainRef.current;
@@ -398,27 +420,48 @@ function Mailbox() {
 
   useEffect(() => {
     let cancelled = false;
-    setLoading(true);
-    setEmails([]);
-    setHasMore(false);
-    setChecked(new Set());
+    const sameContext = loadedFor.current?.view === view && loadedFor.current?.query === query;
+    const keep = sameContext || cache.current.has(cacheKey(view, query));
+    loadedFor.current = { view, query };
+    if (!keep) {
+      setLoading(true);
+      setEmails([]);
+      setHasMore(false);
+      setChecked(new Set());
+    } else {
+      setLoading(false);
+    }
 
     pageQuery(view, query, 0).then(({ data, error }) => {
       if (cancelled) return;
       if (error) {
         setListError("Could not load mail.");
         setLoading(false);
+        setRefreshing(false);
         return;
       }
       setListError("");
-      setHasMore((data?.length ?? 0) === PAGE_SIZE);
-      setEmails((current) => {
-        // Keep rows that arrived over realtime while the query was in flight.
-        const loaded = (data as EmailRow[]).map(fromRow);
-        const ids = new Set(loaded.map((e) => e.id));
-        return [...current.filter((e) => !ids.has(e.id)), ...loaded];
-      });
+      const nextHasMore = (data?.length ?? 0) === PAGE_SIZE;
+      setHasMore(nextHasMore);
+      const loaded = (data as EmailRow[]).map(fromRow);
+      cache.current.set(cacheKey(view, query), { emails: loaded, hasMore: nextHasMore });
+      if (keep) {
+        setEmails((current) => {
+          if (current.length > 0) {
+            const old = new Set(current.map((e) => e.id));
+            markArrived(loaded.filter((e) => !old.has(e.id)).map((e) => e.id));
+          }
+          return loaded;
+        });
+      } else {
+        setEmails((current) => {
+          // Keep rows that arrived over realtime while the query was in flight.
+          const ids = new Set(loaded.map((e) => e.id));
+          return [...current.filter((e) => !ids.has(e.id)), ...loaded];
+        });
+      }
       setLoading(false);
+      setRefreshing(false);
     });
 
     return () => {
@@ -440,19 +483,114 @@ function Mailbox() {
     setUnread({ inbox: inbox.count ?? 0, promotions: promotions.count ?? 0 });
   }
 
+  function refresh() {
+    setRefreshing(true);
+    setReloadKey((k) => k + 1);
+    void refreshUnread();
+  }
+  // Catch-up when the tab wakes: no spinner, the list just updates.
+  refreshRef.current = () => {
+    setReloadKey((k) => k + 1);
+    void refreshUnread();
+  };
+
+  function onListTouchStart(e: ReactTouchEvent<HTMLElement>) {
+    if ((listRef.current?.scrollTop ?? 0) <= 0 && !refreshing) {
+      pullStart.current = e.touches[0].clientY;
+    } else {
+      pullStart.current = null;
+    }
+  }
+
+  function onListTouchMove(e: ReactTouchEvent<HTMLElement>) {
+    if (pullStart.current === null) return;
+    const dy = e.touches[0].clientY - pullStart.current;
+    if (dy <= 0) {
+      pullDistance.current = 0;
+      if (pullRef.current) pullRef.current.style.height = "0px";
+      if (pullIconRef.current) pullIconRef.current.style.transform = "";
+      return;
+    }
+    const h = Math.min(dy * 0.5, 80);
+    pullDistance.current = h;
+    if (pullRef.current) pullRef.current.style.height = `${h}px`;
+    if (pullIconRef.current) pullIconRef.current.style.transform = `rotate(${h * 4}deg)`;
+  }
+
+  function onListTouchEnd() {
+    if (pullStart.current === null) return;
+    pullStart.current = null;
+    const shouldRefresh = pullDistance.current >= 56;
+    pullDistance.current = 0;
+    if (shouldRefresh) {
+      if (pullIconRef.current) pullIconRef.current.style.transform = "";
+      refresh();
+    } else {
+      if (pullRef.current) pullRef.current.style.height = "";
+      if (pullIconRef.current) pullIconRef.current.style.transform = "";
+    }
+  }
+
+  function onListTouchCancel() {
+    if (pullStart.current === null) return;
+    pullStart.current = null;
+    pullDistance.current = 0;
+    if (pullRef.current) pullRef.current.style.height = "";
+    if (pullIconRef.current) pullIconRef.current.style.transform = "";
+  }
+
   useEffect(() => {
     void refreshUnread();
     const supabase = getSupabase();
     const channel = supabase
-      .channel("emails-inserts")
+      .channel("emails-changes")
       .on("postgres_changes", { event: "INSERT", schema: "public", table: "emails" }, (payload) => {
         void refreshUnread();
         const row = payload.new as EmailRow;
         if (!inView(row, viewRef.current) || searchFilter(queryRef.current) !== null) return;
         const email = fromRow(row);
+        if (emailsRef.current.some((e) => e.id === email.id)) return;
+        markArrived([email.id]);
         setEmails((current) =>
           current.some((e) => e.id === email.id) ? current : [email, ...current],
         );
+      })
+      .on("postgres_changes", { event: "UPDATE", schema: "public", table: "emails" }, (payload) => {
+        const row = payload.new as EmailRow;
+        void refreshUnread();
+        const email = fromRow(row);
+        setEmails((current) => {
+          const exists = current.some((e) => e.id === email.id);
+          if (exists) {
+            if (inView(row, viewRef.current)) {
+              return current.map((e) => (e.id === email.id ? email : e));
+            }
+            return current.filter((e) => e.id !== email.id);
+          }
+          if (inView(row, viewRef.current) && searchFilter(queryRef.current) === null) {
+            markArrived([email.id]);
+            return [...current, email].sort(
+              (a, b) => b.createdAt.getTime() - a.createdAt.getTime(),
+            );
+          }
+          return current;
+        });
+        setSelected((current) =>
+          current?.id !== email.id ? current : inView(row, viewRef.current) ? email : null,
+        );
+      })
+      .on("postgres_changes", { event: "DELETE", schema: "public", table: "emails" }, (payload) => {
+        const id = (payload.old as { id?: string }).id;
+        if (!id) return;
+        void refreshUnread();
+        setEmails((current) => current.filter((e) => e.id !== id));
+        setSelected((current) => (current?.id === id ? null : current));
+        setChecked((c) => {
+          if (!c.has(id)) return c;
+          const n = new Set(c);
+          n.delete(id);
+          return n;
+        });
       })
       .subscribe();
 
@@ -467,6 +605,25 @@ function Mailbox() {
     }
     void refreshPushToken();
   }, []);
+
+  useEffect(() => {
+    function onVisibility() {
+      if (document.visibilityState === "visible") {
+        refreshRef.current();
+      }
+    }
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, []);
+
+  useEffect(() => {
+    if (refreshing) {
+      if (pullRef.current) pullRef.current.style.height = "44px";
+    } else {
+      if (pullRef.current) pullRef.current.style.height = "";
+      if (pullIconRef.current) pullIconRef.current.style.transform = "";
+    }
+  }, [refreshing]);
 
   useEffect(() => {
     const id = new URLSearchParams(window.location.search).get("email");
@@ -492,10 +649,13 @@ function Mailbox() {
   }, [deepLink, emails]);
 
   function changeView(next: View) {
+    if (!loading) cache.current.set(cacheKey(view, query), { emails, hasMore });
+    const cached = cache.current.get(cacheKey(next, query));
     setView(next);
     setSelected(null);
-    setEmails([]);
-    setHasMore(false);
+    setChecked(new Set());
+    setEmails(cached?.emails ?? []);
+    setHasMore(cached?.hasMore ?? false);
   }
 
   // Opening a received email marks it read.
@@ -791,8 +951,8 @@ function Mailbox() {
 
   if (denied) {
     return (
-      <main className="relative flex min-h-dvh flex-col items-center justify-center bg-paper p-6">
-        <ThemeButton className="absolute right-3 top-3" />
+      <main className="relative flex min-h-dvh flex-col items-center justify-center bg-paper p-6 pt-[max(1.5rem,env(safe-area-inset-top))] pb-[max(1.5rem,env(safe-area-inset-bottom))]">
+        <ThemeButton className="absolute right-[max(0.75rem,env(safe-area-inset-right))] top-[max(0.75rem,env(safe-area-inset-top))]" />
         <div className="flex flex-col items-center text-center">
           <div className="flex size-12 items-center justify-center rounded-xl bg-accent text-accent-ink">
             <IconMail className="size-6" />
@@ -811,8 +971,8 @@ function Mailbox() {
   }
 
   return (
-    <div className="flex h-dvh flex-col bg-paper">
-      <header className="flex h-14 shrink-0 items-center gap-3 border-b border-line bg-panel px-3 sm:px-4">
+    <div className="flex h-dvh flex-col bg-paper pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]">
+      <header className="box-content flex h-14 shrink-0 items-center gap-3 border-b border-line bg-panel px-3 pt-[env(safe-area-inset-top)] sm:px-4">
         <div className="flex items-center gap-2">
           <div className="flex size-7 items-center justify-center rounded-lg bg-accent text-accent-ink">
             <IconMail className="size-4" />
@@ -926,8 +1086,23 @@ function Mailbox() {
         className="relative grid min-h-0 flex-1 md:grid-cols-[var(--list-w,24rem)_minmax(0,1fr)]"
       >
         <section
+          ref={listRef}
+          onTouchStart={onListTouchStart}
+          onTouchMove={onListTouchMove}
+          onTouchEnd={onListTouchEnd}
+          onTouchCancel={onListTouchCancel}
           className={`min-h-0 overflow-y-auto border-line md:border-r ${selected ? "hidden md:block" : "block"}`}
         >
+          <div
+            ref={pullRef}
+            aria-hidden="true"
+            className="flex h-0 items-end justify-center overflow-hidden"
+          >
+            <span
+              ref={pullIconRef}
+              className={`mb-2 size-5 rounded-full border-2 border-line border-t-accent ${refreshing ? "animate-spin motion-reduce:animate-none" : ""}`}
+            />
+          </div>
           {listError ? (
             <p role="alert" className="p-4 text-sm text-danger">
               {listError}
@@ -1007,7 +1182,7 @@ function Mailbox() {
                           key={email.id}
                           className={`group relative flex border-b border-line transition-colors duration-150 ${
                             isSelected || isChecked ? "bg-accent-soft" : "hover:bg-panel"
-                          }`}
+                          }${arrived.current.has(email.id) ? " mail-in" : ""}`}
                         >
                           <button
                             type="button"
@@ -1655,7 +1830,7 @@ function ComposeDialog({
     <dialog
       ref={dialogRef}
       aria-labelledby="compose-title"
-      className="m-0 mt-auto h-[100dvh] max-h-none w-full max-w-none bg-raised p-0 text-ink sm:m-auto sm:h-auto sm:max-h-[85dvh] sm:max-w-2xl sm:rounded-2xl sm:border sm:border-line sm:shadow-[0_24px_64px_rgb(0_0_0/0.25)]"
+      className="m-0 mt-auto h-[100dvh] max-h-none w-full max-w-none bg-raised p-0 text-ink max-sm:pt-[env(safe-area-inset-top)] max-sm:pb-[env(safe-area-inset-bottom)] sm:m-auto sm:h-auto sm:max-h-[85dvh] sm:max-w-2xl sm:rounded-2xl sm:border sm:border-line sm:shadow-[0_24px_64px_rgb(0_0_0/0.25)]"
     >
       <form onSubmit={handleSubmit} className="flex h-full flex-col">
         <div className="flex items-center justify-between border-b border-line px-4 py-3">

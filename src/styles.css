@@ -80,6 +80,11 @@ body {
   min-height: 100%;
 }
 
+/* The app shell never rubber-bands, and no scroller chains or bounces (mobile PWA). */
+* {
+  overscroll-behavior: none;
+}
+
 body {
   margin: 0;
   font-feature-settings: "cv11", "ss01";
@@ -117,8 +122,21 @@ dialog::backdrop {
   }
 }
 
+.mail-in {
+  animation: mail-in 420ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes mail-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+    background-color: var(--accent-soft);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  dialog[open] {
+  dialog[open],
+  .mail-in {
     animation: none;
   }
 }
