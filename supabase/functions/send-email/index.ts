@@ -4,6 +4,7 @@ import { Resend } from "npm:resend@6";
 import { admin } from "../_shared/admin.ts";
 import { corsHeaders } from "../_shared/cors.ts";
 import { MAX_ATTACHMENT_BYTES, parseRecipients, parseUploads, toRow } from "../_shared/lib.ts";
+import { emailHtml } from "../_shared/textHtml.ts";
 
 const MAX_TEXT = 100_000;
 
@@ -103,6 +104,7 @@ Deno.serve(async (req) => {
     to,
     subject,
     text,
+    html: emailHtml(text),
     ...(attachments.length > 0 ? { attachments } : {}),
   });
   if (error || !data) {

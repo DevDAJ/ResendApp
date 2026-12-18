@@ -61,15 +61,16 @@ describe("replyDraft", () => {
 
   it("quotes each line and includes wrote:", () => {
     const draft = replyDraft({ ...base, direction: "in" });
-    expect(draft.body).toContain("wrote:");
-    expect(draft.body).toContain("> Hi there");
-    expect(draft.body).toContain(">");
-    expect(draft.body).toContain("> Second line");
-    expect(draft.body.startsWith("\n\nOn ")).toBe(true);
+    expect(draft.body).toBe("");
+    expect(draft.quote).toContain("wrote:");
+    expect(draft.quote).toContain("> Hi there");
+    expect(draft.quote).toContain(">");
+    expect(draft.quote).toContain("> Second line");
+    expect(draft.quote.startsWith("On ")).toBe(true);
   });
 
   it("uses 'you' as sender for outbound mail", () => {
     const draft = replyDraft({ ...base, direction: "out" });
-    expect(draft.body).toContain(", you wrote:");
+    expect(draft.quote).toContain(", you wrote:");
   });
 });

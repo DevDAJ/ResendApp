@@ -40,6 +40,7 @@ import { formatBytes } from "../lib/formatBytes";
 import { enterDemo, isDemo } from "../lib/demo";
 import { inView, VIEWS, type View } from "../lib/mailbox";
 import { htmlToText, replyDraft, type Draft } from "../lib/reply";
+import { textToHtml } from "../../supabase/functions/_shared/textHtml";
 import { safeName } from "../lib/safeName";
 import { searchFilter } from "../lib/searchPattern";
 import {
@@ -1535,9 +1536,11 @@ function Reader({
       ) : null}
 
       {plain ? (
-        <div className="whitespace-pre-wrap break-words rounded-xl border border-line bg-raised px-6 py-5 text-[15px]/[1.6] text-ink shadow-[0_1px_3px_rgb(0_0_0/0.06)]">
-          {email.text}
-        </div>
+        <div
+          className="whitespace-pre-wrap break-words rounded-xl border border-line bg-raised px-6 py-5 text-[15px]/[1.6] text-ink shadow-[0_1px_3px_rgb(0_0_0/0.06)] [&_a]:text-accent [&_a]:underline [&_a]:underline-offset-2 [&_blockquote]:my-1 [&_blockquote]:border-l-2 [&_blockquote]:border-line [&_blockquote]:pl-3 [&_blockquote]:text-ink-2"
+          // textToHtml escapes the text; it only adds <br>, <blockquote> and <a>.
+          dangerouslySetInnerHTML={{ __html: textToHtml(email.text) }}
+        />
       ) : (
         <iframe
           // Links open in a new tab; scripts, forms and same-origin access stay blocked.
@@ -1563,6 +1566,7 @@ function ComposeDialog({
   const [to, setTo] = useState("");
   const [subject, setSubject] = useState("");
   const [body, setBody] = useState("");
+  const [quote, setQuote] = useState("");
   const [files, setFiles] = useState<File[]>([]);
   const [sending, setSending] = useState(false);
   const [status, setStatus] = useState("");
@@ -1574,6 +1578,7 @@ function ComposeDialog({
     setTo(draft.to);
     setSubject(draft.subject);
     setBody(draft.body);
+    setQuote(draft.quote);
     setFiles([]);
     setError("");
     requestAnimationFrame(() => {
@@ -1626,10 +1631,16 @@ function ComposeDialog({
       }
 
       setStatus("Sending…");
-      await sendEmail({ to, subject, text: body, attachments });
+      await sendEmail({
+        to,
+        subject,
+        text: quote ? `${body.trimEnd()}\n\n${quote}` : body,
+        attachments,
+      });
       setTo("");
       setSubject("");
       setBody("");
+      setQuote("");
       setFiles([]);
       dialogRef.current?.close();
     } catch (cause) {
@@ -1699,6 +1710,23 @@ function ComposeDialog({
           placeholder="Write your message…"
           className={`min-h-[12rem] flex-1 resize-none px-4 py-3 leading-relaxed ${fieldClass}`}
         />
+        {quote ? (
+          <div className="relative mx-4 mb-3 max-h-48 overflow-y-auto rounded-lg border border-line bg-paper px-3 py-2 pr-9 text-sm text-ink-2">
+            <div
+              className="whitespace-pre-wrap [&_a]:text-accent [&_blockquote]:my-1 [&_blockquote]:border-l-2 [&_blockquote]:border-line [&_blockquote]:pl-3 [&_blockquote]:text-ink-3"
+              dangerouslySetInnerHTML={{ __html: textToHtml(quote) }}
+            />
+            <button
+              type="button"
+              onClick={() => setQuote("")}
+              className={`${iconButton} absolute top-1 right-1`}
+              aria-label="Remove quoted text"
+              title="Remove quoted text"
+            >
+              <IconX className="size-4" />
+            </button>
+          </div>
+        ) : null}
 
         {files.length > 0 ? (
           <ul className="flex flex-wrap gap-2 px-4 pb-3">

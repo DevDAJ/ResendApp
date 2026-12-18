@@ -20,14 +20,14 @@ describe("emailDocument", () => {
 
   it("escapes plain text and follows light/dark", () => {
     const out = emailDocument("", "hi <b>there</b>");
-    expect(out).toContain("<pre>hi &lt;b&gt;there&lt;/b&gt;</pre>");
+    expect(out).toContain('<div class="plain">hi &lt;b&gt;there&lt;/b&gt;</div>');
     expect(out).toContain("font:15px/1.6 ui-sans-serif");
     expect(out).toContain("prefers-color-scheme: dark");
   });
 
   it("treats whitespace-only html as plain text", () => {
     const out = emailDocument("   \n  ", "fallback");
-    expect(out).toContain("<pre>fallback</pre>");
+    expect(out).toContain('<div class="plain">fallback</div>');
     expect(out).toContain("prefers-color-scheme: dark");
   });
 

@@ -25,7 +25,7 @@ export function bareAddress(addr: string): string {
   return (last ? last[1] : addr).trim();
 }
 
-export type Draft = { to: string; subject: string; body: string };
+export type Draft = { to: string; subject: string; body: string; quote: string };
 
 /** Prefilled reply for an email. */
 export function replyDraft(email: {
@@ -56,7 +56,7 @@ export function replyDraft(email: {
     .split("\n")
     .map((line) => (line === "" ? ">" : `> ${line}`))
     .join("\n");
-  const body = `\n\nOn ${date}, ${sender} wrote:\n${quoted}`;
+  const quote = `On ${date}, ${sender} wrote:\n${quoted}`;
 
-  return { to, subject, body };
+  return { to, subject, body: "", quote };
 }
