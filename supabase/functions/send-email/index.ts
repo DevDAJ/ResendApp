@@ -118,6 +118,7 @@ Deno.serve(async (req) => {
       "out",
       files.map(({ name, size, contentType, path }) => ({ name, size, contentType, path })),
     ),
+    delivery_status: "sent",
   });
   if (insertError) {
     // The email already went out; don't make the client retry and send it twice.

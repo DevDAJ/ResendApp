@@ -5,6 +5,16 @@ import { admin } from "../_shared/admin.ts";
 import { categorize, type EmailAttachment, pushPayload, safeName, toRow } from "../_shared/lib.ts";
 import { notifyAll } from "../_shared/push.ts";
 
+// Resend delivery events for mail we sent.
+const DELIVERY_EVENTS: Record<string, string> = {
+  "email.sent": "sent",
+  "email.delivery_delayed": "delayed",
+  "email.delivered": "delivered",
+  "email.complained": "complained",
+  "email.bounced": "bounced",
+  "email.failed": "failed",
+};
+
 Deno.serve(async (req) => {
   if (req.method !== "POST") {
     return new Response("Method Not Allowed", { status: 405 });
@@ -21,6 +31,17 @@ Deno.serve(async (req) => {
   } catch (error) {
     console.error("Invalid webhook signature", error);
     return new Response("Unauthorized", { status: 401 });
+  }
+
+  const status = DELIVERY_EVENTS[event.type];
+  if (status) {
+    // shortcut: an event for mail not in the table (sent outside this app) updates nothing and is dropped.
+    const { error } = await admin.rpc("record_delivery_status", { email_id: event.data.email_id, status });
+    if (error) {
+      console.error("Could not record delivery status", error);
+      return new Response("Could not record status", { status: 500 });
+    }
+    return new Response("OK");
   }
 
   if (event.type !== "email.received") {

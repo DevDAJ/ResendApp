@@ -14,6 +14,7 @@ type Row = {
   read: boolean;
   category: "primary" | "promotions";
   trashed_at: string | null;
+  delivery_status: string | null;
 };
 
 const KEY = "demo";
@@ -59,6 +60,7 @@ function mail(
     read: true,
     category: "primary",
     trashed_at: null,
+    delivery_status: null,
     ...extra,
   };
 }
@@ -176,6 +178,7 @@ function seed(): Row[] {
       ),
       direction: "out",
       to_addrs: ["aisha@agency.example"],
+      delivery_status: "delivered",
     },
     mail(
       "d11",
@@ -209,6 +212,7 @@ function seed(): Row[] {
       ),
       direction: "out",
       to_addrs: ["farid@ledger.example"],
+      delivery_status: "bounced",
     },
     mail(
       "d15",
@@ -261,6 +265,10 @@ class Query implements PromiseLike<{ data: unknown; error: null; count: number |
   }
   eq(column: keyof Row, value: unknown) {
     this.filters.push((row) => row[column] === value);
+    return this;
+  }
+  gte(column: keyof Row, value: string) {
+    this.filters.push((row) => String(row[column]) >= value);
     return this;
   }
   is(column: keyof Row, value: null) {
@@ -400,6 +408,7 @@ export const demoClient = {
         ...mail(`sent-${Date.now()}`, 0, ME, body.subject, body.text),
         direction: "out",
         to_addrs: [body.to],
+        delivery_status: "delivered",
         attachments: body.attachments.map((a) => ({
           name: a.name,
           size: files.get(a.path)?.size ?? 0,

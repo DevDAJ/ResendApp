@@ -61,6 +61,7 @@ import { useUser } from "../lib/useUser";
 export const Route = createFileRoute("/")({ component: App });
 
 type Direction = "in" | "out";
+type DeliveryStatus = "sent" | "delayed" | "delivered" | "complained" | "bounced" | "failed";
 
 type Attachment = {
   name: string;
@@ -82,6 +83,7 @@ type Email = {
   read: boolean;
   category: "primary" | "promotions";
   trashedAt: Date | null;
+  deliveryStatus: DeliveryStatus | null;
 };
 
 type EmailRow = {
@@ -97,6 +99,7 @@ type EmailRow = {
   read: boolean;
   category: "primary" | "promotions";
   trashed_at: string | null;
+  delivery_status: DeliveryStatus | null;
 };
 
 function fromRow(row: EmailRow): Email {
@@ -113,12 +116,23 @@ function fromRow(row: EmailRow): Email {
     read: row.read,
     category: row.category,
     trashedAt: row.trashed_at ? new Date(row.trashed_at) : null,
+    deliveryStatus: row.delivery_status ?? null,
   };
 }
 
 const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 const MAX_ATTACHMENTS = 10;
 const PAGE_SIZE = 50;
+const MONTHLY_LIMIT = 3000; // Resend free plan, sent and received combined
+
+const DELIVERY: Record<DeliveryStatus, { label: string; problem: boolean }> = {
+  sent: { label: "Sent", problem: false },
+  delayed: { label: "Delivery delayed", problem: true },
+  delivered: { label: "Delivered", problem: false },
+  complained: { label: "Marked as spam", problem: true },
+  bounced: { label: "Bounced", problem: true },
+  failed: { label: "Failed", problem: true },
+};
 
 const button =
   "inline-flex h-9 items-center justify-center gap-2 rounded-lg px-3.5 text-sm font-medium transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-50";
@@ -297,6 +311,7 @@ function Mailbox() {
   const [emails, setEmails] = useState<Email[]>([]);
   const [checked, setChecked] = useState<Set<string>>(new Set());
   const [unread, setUnread] = useState({ inbox: 0, promotions: 0 });
+  const [usage, setUsage] = useState<number | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const lastToggled = useRef<number | null>(null);
   const [selected, setSelected] = useState<Email | null>(null);
@@ -479,8 +494,19 @@ function Mailbox() {
         .eq("category", category)
         .eq("read", false)
         .is("trashed_at", null);
-    const [inbox, promotions] = await Promise.all([count("primary"), count("promotions")]);
+    const now = new Date();
+    const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString();
+    const [inbox, promotions, month] = await Promise.all([
+      count("primary"),
+      count("promotions"),
+      // shortcut: counts stored rows, so mail deleted forever this month is missed.
+      supabase
+        .from("emails")
+        .select("id", { count: "exact", head: true })
+        .gte("created_at", monthStart),
+    ]);
     setUnread({ inbox: inbox.count ?? 0, promotions: promotions.count ?? 0 });
+    setUsage(month.count ?? null);
   }
 
   function refresh() {
@@ -1190,6 +1216,10 @@ function Mailbox() {
                       const isSelected = selected?.id === email.id;
                       const isChecked = checked.has(email.id);
                       const isUnread = incoming && !email.read;
+                      const deliveryProblem =
+                        !incoming &&
+                        !!email.deliveryStatus &&
+                        DELIVERY[email.deliveryStatus].problem;
                       const index = emails.indexOf(email);
                       return (
                         <li
@@ -1243,8 +1273,13 @@ function Mailbox() {
                                     <span className="sr-only">Unread</span>
                                   </span>
                                 ) : null}
+                                {deliveryProblem ? (
+                                  <span className="ml-auto shrink-0 text-xs font-medium text-danger">
+                                    {DELIVERY[email.deliveryStatus!].label}
+                                  </span>
+                                ) : null}
                                 <span
-                                  className={`${isUnread ? "" : "ml-auto"} shrink-0 text-xs text-ink-3 tabular-nums`}
+                                  className={`${isUnread || deliveryProblem ? "" : "ml-auto"} shrink-0 text-xs text-ink-3 tabular-nums`}
                                 >
                                   {rowTime(email.createdAt)}
                                 </span>
@@ -1294,6 +1329,22 @@ function Mailbox() {
               ) : null}
             </>
           )}
+          {usage !== null ? (
+            <div
+              className="px-4 py-3"
+              title="Resend free plan: 3,000 emails a month, sent and received"
+            >
+              <div className="h-1 overflow-hidden rounded-full bg-line">
+                <div
+                  className={`h-full rounded-full ${usage >= MONTHLY_LIMIT * 0.9 ? "bg-danger" : "bg-accent"}`}
+                  style={{ width: `${Math.min(100, (usage / MONTHLY_LIMIT) * 100)}%` }}
+                />
+              </div>
+              <p className="mt-1.5 text-xs text-ink-3 tabular-nums">
+                {usage.toLocaleString()} of {MONTHLY_LIMIT.toLocaleString()} emails this month
+              </p>
+            </div>
+          ) : null}
         </section>
 
         <section
@@ -1591,6 +1642,13 @@ function Reader({
             ) : null}
           </p>
           <p className="truncate text-sm text-ink-2">To {email.to.join(", ")}</p>
+          {email.direction === "out" && email.deliveryStatus ? (
+            <p
+              className={`text-xs font-medium ${DELIVERY[email.deliveryStatus].problem ? "text-danger" : "text-ink-3"}`}
+            >
+              {DELIVERY[email.deliveryStatus].label}
+            </p>
+          ) : null}
           <p className="text-xs text-ink-3 tabular-nums lg:hidden">{formatDate(email)}</p>
         </div>
         <div className="flex shrink-0 items-center gap-1">
