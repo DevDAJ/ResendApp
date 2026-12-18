@@ -558,14 +558,28 @@ function Mailbox() {
       .on("postgres_changes", { event: "UPDATE", schema: "public", table: "emails" }, (payload) => {
         const row = payload.new as EmailRow;
         void refreshUnread();
+        // Realtime leaves out large unchanged columns (the bodies), so keep what we already have.
+        const partial = row.text_body === undefined || row.html_body === undefined;
+        const merge = (prev: Email) => {
+          const next = fromRow(row);
+          next.text ??= prev.text;
+          next.html ??= prev.html;
+          if (row.attachments === undefined) next.attachments = prev.attachments;
+          return next;
+        };
         const email = fromRow(row);
         setEmails((current) => {
           const exists = current.some((e) => e.id === email.id);
           if (exists) {
             if (inView(row, viewRef.current)) {
-              return current.map((e) => (e.id === email.id ? email : e));
+              return current.map((e) => (e.id === email.id ? merge(e) : e));
             }
             return current.filter((e) => e.id !== email.id);
+          }
+          if (partial) {
+            // Not in the list and its body is missing: reload instead of showing a half email.
+            if (inView(row, viewRef.current)) refreshRef.current();
+            return current;
           }
           if (inView(row, viewRef.current) && searchFilter(queryRef.current) === null) {
             markArrived([email.id]);
@@ -576,7 +590,7 @@ function Mailbox() {
           return current;
         });
         setSelected((current) =>
-          current?.id !== email.id ? current : inView(row, viewRef.current) ? email : null,
+          current?.id !== email.id ? current : inView(row, viewRef.current) ? merge(current) : null,
         );
       })
       .on("postgres_changes", { event: "DELETE", schema: "public", table: "emails" }, (payload) => {
