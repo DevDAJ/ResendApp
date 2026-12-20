@@ -9,6 +9,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   type RefObject,
   type TouchEvent as ReactTouchEvent,
+  type WheelEvent as ReactWheelEvent,
 } from "react";
 
 import {
@@ -336,6 +337,9 @@ function Mailbox() {
   const pullIconRef = useRef<HTMLSpanElement>(null);
   const pullStart = useRef<number | null>(null);
   const pullDistance = useRef(0);
+  const lastWheel = useRef(0);
+  const wheelPulling = useRef(false);
+  const wheelEnd = useRef<number | undefined>(undefined);
   const loadedFor = useRef<{ view: View; query: string } | null>(null);
   const refreshRef = useRef<() => void>(() => {});
   const dragRef = useRef<{
@@ -546,6 +550,10 @@ function Mailbox() {
   function onListTouchEnd() {
     if (pullStart.current === null) return;
     pullStart.current = null;
+    releasePull();
+  }
+
+  function releasePull() {
     const shouldRefresh = pullDistance.current >= 56;
     pullDistance.current = 0;
     if (shouldRefresh) {
@@ -555,6 +563,29 @@ function Mailbox() {
       if (pullRef.current) pullRef.current.style.height = "";
       if (pullIconRef.current) pullIconRef.current.style.transform = "";
     }
+  }
+
+  // Desktop: scrolling up (wheel or trackpad) while already at the top pulls the same indicator.
+  function onListWheel(e: ReactWheelEvent<HTMLElement>) {
+    const gap = e.timeStamp - lastWheel.current;
+    lastWheel.current = e.timeStamp;
+    if (refreshing || e.deltaY >= 0 || (listRef.current?.scrollTop ?? 0) > 0) {
+      wheelPulling.current = false;
+      return;
+    }
+    // Momentum from a scroll that just reached the top keeps firing; only a fresh gesture pulls.
+    if (!wheelPulling.current && gap < 150) return;
+    wheelPulling.current = true;
+    const dy = -e.deltaY * (e.deltaMode === 1 ? 16 : 1);
+    const h = Math.min(pullDistance.current + dy * 0.25, 80);
+    pullDistance.current = h;
+    if (pullRef.current) pullRef.current.style.height = `${h}px`;
+    if (pullIconRef.current) pullIconRef.current.style.transform = `rotate(${h * 4}deg)`;
+    window.clearTimeout(wheelEnd.current);
+    wheelEnd.current = window.setTimeout(() => {
+      wheelPulling.current = false;
+      releasePull();
+    }, 250);
   }
 
   function onListTouchCancel() {
@@ -1131,6 +1162,7 @@ function Mailbox() {
           onTouchMove={onListTouchMove}
           onTouchEnd={onListTouchEnd}
           onTouchCancel={onListTouchCancel}
+          onWheel={onListWheel}
           className={`min-h-0 overflow-y-auto border-line md:border-r ${selected ? "hidden md:block" : "block"}`}
         >
           <div
