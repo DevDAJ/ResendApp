@@ -601,7 +601,7 @@ function Mailbox() {
     const supabase = getSupabase();
     const channel = supabase
       .channel("emails-changes")
-      .on("postgres_changes", { event: "INSERT", schema: "public", table: "emails" }, (payload) => {
+      .on("postgres_changes", { event: "INSERT", schema: "mail", table: "emails" }, (payload) => {
         void refreshUnread();
         const row = payload.new as EmailRow;
         if (!inView(row, viewRef.current) || searchFilter(queryRef.current) !== null) return;
@@ -612,7 +612,7 @@ function Mailbox() {
           current.some((e) => e.id === email.id) ? current : [email, ...current],
         );
       })
-      .on("postgres_changes", { event: "UPDATE", schema: "public", table: "emails" }, (payload) => {
+      .on("postgres_changes", { event: "UPDATE", schema: "mail", table: "emails" }, (payload) => {
         const row = payload.new as EmailRow;
         void refreshUnread();
         // Realtime leaves out large unchanged columns (the bodies), so keep what we already have.
@@ -650,7 +650,7 @@ function Mailbox() {
           current?.id !== email.id ? current : inView(row, viewRef.current) ? merge(current) : null,
         );
       })
-      .on("postgres_changes", { event: "DELETE", schema: "public", table: "emails" }, (payload) => {
+      .on("postgres_changes", { event: "DELETE", schema: "mail", table: "emails" }, (payload) => {
         const id = (payload.old as { id?: string }).id;
         if (!id) return;
         void refreshUnread();

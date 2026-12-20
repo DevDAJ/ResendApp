@@ -1,4 +1,11 @@
-import { createClient, FunctionsHttpError, type SupabaseClient } from "@supabase/supabase-js";
+import {
+  createClient,
+  FunctionsHttpError,
+  type SupabaseClient as BaseClient,
+} from "@supabase/supabase-js";
+
+// The app's tables live in the mail schema (see the mail_schema migration).
+type SupabaseClient = BaseClient<any, "mail">;
 
 import { demoClient, isDemo } from "./demo";
 import { urlBase64ToUint8Array } from "./urlBase64ToUint8Array";
@@ -17,6 +24,7 @@ export function getSupabase(): SupabaseClient {
   instance ??= createClient(
     import.meta.env.VITE_SUPABASE_URL,
     import.meta.env.VITE_SUPABASE_ANON_KEY,
+    { db: { schema: "mail" } },
   );
   return instance;
 }
